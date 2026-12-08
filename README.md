@@ -10,8 +10,4 @@ Open `index.html`, paste a hex string (with or without spaces), and click **DECO
 
 ## Blog
 
-Posts live under [`blog/`](blog/).
-
-- Index: `blog/index.html`
-- First post: `blog/2026-10-22-daily-briefing.html` (four public stories from the 22 Oct 2026 briefing; the personal education item is omitted)
-- New post: copy `blog/_template.html`, put images in `blog/images/YYYY-MM-DD/`, then link it from the top of `blog/index.html`
+The blog is a React app in [`blog/`](blog/). Start it with `npm install` and `npm run dev` inside that folder. Posts live in `blog/db.json`, which is the file to commit when an article changes. The ten older articles are seeded there. GitHub Pages does not run the app.
