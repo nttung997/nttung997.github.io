@@ -17,14 +17,20 @@ Phone photos are often under-exposed, so the card background prints grey. This s
 normalizes each card to a clean white background (CamScanner-style) and keeps colour on
 the portrait photo, red stamp, and guilloche patterns. Enhancement is **on by default**.
 
-`${COMMANDCODE_SKILL_DIR}` is the folder containing this file.
+The skill directory is the folder that contains this `SKILL.md`. The source of truth is
+this GitHub repository:
+
+- Folder: https://github.com/nttung997/nttung997.github.io/tree/main/id-card-print-sheet
+- `SKILL.md`: https://raw.githubusercontent.com/nttung997/nttung997.github.io/main/id-card-print-sheet/SKILL.md
+- Script: https://raw.githubusercontent.com/nttung997/nttung997.github.io/main/id-card-print-sheet/scripts/make_id_sheet.py
 
 ## Get the script
 
-This skill ships with `scripts/make_id_sheet.py`. Direct-URL installers often fetch only
-this SKILL.md. If that script is missing, write the full listing in **Bundled script**
-below to `scripts/make_id_sheet.py` next to this file, then run it. Do not invent a
-different enhancement method.
+Copy the whole `id-card-print-sheet` folder from the repository into the agent skills
+directory, keeping `scripts/make_id_sheet.py` beside this file. If only this `SKILL.md`
+is present, download the script from the GitHub URL above, or write the full listing in
+**Bundled script** to `scripts/make_id_sheet.py`. Do not invent a different enhancement
+method.
 
 ## Security / privacy rules
 
@@ -60,7 +66,7 @@ white-point stretch is measured on the card itself.
 Already-cropped card photos (enhancement on by default):
 
 ```bash
-python3 "${COMMANDCODE_SKILL_DIR}/scripts/make_id_sheet.py" \
+python3 "<skill-directory>/scripts/make_id_sheet.py" \
   --front "front.jpg" \
   --back "back.jpg" \
   --out "id_front_back_A4.pdf"
@@ -69,7 +75,7 @@ python3 "${COMMANDCODE_SKILL_DIR}/scripts/make_id_sheet.py" \
 Phone photos that still show the table or other background:
 
 ```bash
-python3 "${COMMANDCODE_SKILL_DIR}/scripts/make_id_sheet.py" \
+python3 "<skill-directory>/scripts/make_id_sheet.py" \
   --front "front.jpg" \
   --back "back.jpg" \
   --out "id_front_back_A4.pdf" \

@@ -5,6 +5,13 @@ Both sides are placed at true ID-1 size (85.6 × 54 mm). Phone photos are enhanc
 default so the card background prints white instead of grey. Colour on the portrait,
 stamp, and guilloche patterns is kept. Nothing is sent to a network service.
 
+The skill lives in this GitHub repository:
+
+https://github.com/nttung997/nttung997.github.io/tree/main/id-card-print-sheet
+
+Copy that folder into the agent skills directory. `SKILL.md` and `scripts/make_id_sheet.py`
+must stay together.
+
 ## Requirements
 
 - Python 3
