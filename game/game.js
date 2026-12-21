@@ -3,6 +3,11 @@
   const $ = id => document.getElementById(id);
   const canvas = $('field'), ctx = canvas.getContext('2d');
   const W = 480, H = 680, MAX_ALIVE = 40, THREAT_RATE = 30, BOSS_EVERY = 4;
+  // Balance is authored through the 300s mark (threat 11). Past that, trash cadence eases
+  // and the extra pressure comes from packs and specialists instead of a spawn-rate cliff.
+  const LATE_THREAT = 12, LATE_SPAWN_FLOOR = .42, PACK_CHANCE = .35, PACK_ROOM = 18;
+  const HIT_STOP_KILL = .035, HIT_STOP_BOSS = .09, SHAKE_HIT = 7, SHAKE_KILL = 2.4, SHAKE_BOSS = 10;
+  const LANCER_DIVE_Y = 260, TANK_BREACH_Y = 540, WARDEN_STRIKE_RADIUS = 46;
   const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
   const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   // Singularity's evolution bonuses, shared by the mechanics and the UI copy so the numbers
@@ -38,7 +43,7 @@
   // Per-key rate limits in seconds. A mass kill or a belted field must not stack a dozen
   // voices into one frame.
   const SFX_GAP = { shot: .04, kill: .03, hit: .09, ui: .08, shatter: .05, mine: .05, blast: .07, zero: .08 };
-  const SFX_KILL_PITCH = { drone: 150, runner: 220, tank: 110, boss: 70 };
+  const SFX_KILL_PITCH = { drone: 150, runner: 220, tank: 110, lancer: 200, splitter: 130, shard: 240, boss: 70 };
   // One unified weapon system. A run locks exactly one of six weapons; its rank lives in
   // state.build[weaponId] and its evolution replaces the base at max rank plus one paired
   // passive. Passives are shared by every weapon, so the level-up pool is passives plus
@@ -55,6 +60,7 @@
   const weapons = {
     blaster: {
       name: 'Blaster', icon: '✦', tag: 'PHYSICAL', max: 5, interval: 1,
+      blurb: 'Aimed bursts that widen each rank. Evolves into the Arc laser.',
       description: 'Aimed bursts. Ranks 1→5 widen the volley 1×1, 1×2, 2×2, 2×3, 3×3. Evolves into the Arc laser.',
       fire(weapon, target) {
         if (firePattern(weapon, target, 'blaster', fireInterval())) shotSound('blaster');
@@ -62,6 +68,7 @@
     },
     gravity: {
       name: 'Gravity', icon: '◉', tag: 'GRAVITY', max: 5, interval: 1,
+      blurb: 'Charged rounds pull enemies together until they crush.',
       description: 'Aimed rounds charge enemies; ranks widen the volley and add bursts. Charged enemies pull each other together, collide as solid bodies, and crush on contact.',
       fire(weapon, target) {
         if (!firePattern(weapon, target, 'gravity', 1)) return false;
@@ -71,6 +78,7 @@
     },
     cryo: {
       name: 'Cryo', icon: '❆', tag: 'CRYO', max: 5, interval: .9,
+      blurb: 'Frost stacks slow a target to a crawl, then shatter it.',
       description: 'Aimed frost volleys (1×1, 1×2, 2×2, 2×3, 3×3 at ranks 1–5) that stack slow on impact and in a burst. Each stack slows less than the last. At speed 10 the target crawls; the shatter waits longer as threat and the volley grow. No direct damage.',
       fire(weapon, target) {
         if (firePattern(weapon, target, 'cryo', .9)) shotSound('cryo');
@@ -78,6 +86,7 @@
     },
     rad: {
       name: 'Rad', icon: '☣', tag: 'RAD', max: 5, interval: 1,
+      blurb: 'Radiation stacks ramp damage. Aims at the leak risk.',
       description: 'Aimed rounds add permanent radiation stacks; ranks widen the volley and add bursts. Damage ramps with every stack, and auto-aim targets the enemy about to leak.',
       fire(weapon, target) {
         if (firePattern(weapon, target, 'rad', 1)) shotSound('rad');
@@ -85,6 +94,7 @@
     },
     orbit: {
       name: 'Asteroid belt', icon: '☄', tag: 'BELT', max: 5, interval: .25,
+      blurb: 'Orbiting rocks grind anything they touch. No aim needed.',
       description: 'Rocks orbit your defender and grind enemies they touch. Ranks add rocks. No aim required. Evolves into the Planetary ring.',
       fire(weapon) {
         const damage = orbitDamage(), rocks = orbitRockPositions(weapon);
@@ -114,6 +124,7 @@
     },
     mines: {
       name: 'Mines', icon: '✸', tag: 'MINES', max: 5, interval: 1,
+      blurb: 'Rear charges roll with you and blast on contact.',
       description: 'Drops armed charges behind you that roll with your momentum. Enemies that touch a charge take blast damage. Phase rounds reach out, Volatile rounds leave the ground hot.',
       fire(weapon) {
         if (weapon.cooldown > 1e-9) return;
@@ -151,7 +162,7 @@
           if (across > ARC_HALF_WIDTH + enemy.radius) continue;
           hit(enemy, arcDamage());
         }
-        state.effects.push({ x: pilot.x, y: pilot.y, angle, length: ARC_RANGE, life: .12, beam: true });
+        state.effects.push({ x: pilot.x, y: pilot.y, angle, length: ARC_RANGE, life: .12, beam: true, halfWidth: ARC_HALF_WIDTH });
         weapon.cooldown = ARC_INTERVAL; sfx('shot', 900, .02, 'sawtooth', .004);
       }
     },
@@ -198,21 +209,171 @@
   const EVOLUTION_IDS = Object.keys(evolutions);
   const upgradeData = id => upgrades[id] || weapons[id] || evolutions[id];
   const keys = new Set();
-  let state, paused = false, pointer = null, last = 0, elapsed = 0, bannerTimer;
+  let state, paused = false, pointer = null, last = 0, elapsed = 0, bannerTimer, copyFlashTimer;
+  let manualHold = false;
   let soundEnabled = AUDIO_DEFAULTS.sound, volume = AUDIO_DEFAULTS.volume;
+  const RESTART_CONFIRM = 2.5;
+  let restartArmed = false, restartConfirm = 0;
+  let replayArmed = null, replayConfirm = 0;
   let best = 0;
   try { best = Number(localStorage.getItem('skyhold-survivor-best')) || 0; } catch { /* Storage is optional. */ }
   const SETTINGS_KEY = 'skyhold-survivor-settings';
+  // Retention lives in local storage only. Seeds replay the hostile stream. Records never
+  // buff combat on their own; hangar doctrines are opt-in and stay off the daily field.
+  const HISTORY_KEY = 'skyhold-survivor-history', RECORDS_KEY = 'skyhold-survivor-records';
+  const HANGAR_KEY = 'skyhold-survivor-hangar';
+  const HISTORY_LIMIT = 8;
+  const SPAWN_SALT = 0x9e3779b9, OFFER_SALT = 0x85ebca6b;
+  const SECOND_WIND_HEALTH = 10;
+  const doctrines = {
+    reroll: { name: 'Choice reroll', icon: '↻', cost: 50, description: 'Once per run, redraw the three level-up offers.' },
+    scavenger: { name: 'Scavenger', icon: '✧', cost: 80, description: 'Kills grant extra XP. Daily runs leave this in the hangar.' },
+    secondWind: { name: 'Second wind', icon: '✚', cost: 120, description: 'Once per run, a lethal leak leaves 10 integrity.' }
+  };
+  const DOCTRINE_IDS = Object.keys(doctrines);
   let autoFire = true;
+  // null follows the OS reduced-motion preference. A toggle writes an explicit override.
+  let motionOverride = null;
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
     if (typeof saved.autoFire === 'boolean') autoFire = saved.autoFire;
     // Older saves may still carry `music`; it is ignored. Missing keys fall back to defaults.
     if (typeof saved.sound === 'boolean') soundEnabled = saved.sound;
     if (typeof saved.volume === 'number' && Number.isFinite(saved.volume)) volume = clamp(saved.volume, 0, 1);
+    if (typeof saved.motion === 'boolean') motionOverride = saved.motion;
   } catch { /* Settings are optional. */ }
   function saveSettings() {
-    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ autoFire, sound: soundEnabled, volume })); } catch { /* Play without persistence. */ }
+    const payload = { autoFire, sound: soundEnabled, volume };
+    if (typeof motionOverride === 'boolean') payload.motion = motionOverride;
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(payload)); } catch { /* Play without persistence. */ }
+  }
+  function osPrefersReducedMotion() {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+  function motionOn() {
+    if (typeof motionOverride === 'boolean') return motionOverride;
+    return !osPrefersReducedMotion();
+  }
+  function hashSeed(text) {
+    let hash = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+      hash ^= text.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return hash >>> 0;
+  }
+  function formatSeed(seed) { return (seed >>> 0).toString(16).toUpperCase().padStart(8, '0'); }
+  function todayStamp(now) {
+    const date = now || (typeof Date === 'function' ? new Date() : null);
+    if (!date || typeof date.toISOString !== 'function') return '1970-01-01';
+    return date.toISOString().slice(0, 10);
+  }
+  function dailySeed(day = todayStamp()) { return hashSeed('skyhold-daily-' + day); }
+  function parseSeed(text) {
+    const raw = String(text || '').trim();
+    if (!raw) return null;
+    if (/^daily$/i.test(raw)) return dailySeed();
+    if (/^[0-9a-fA-F]{1,8}$/.test(raw)) return parseInt(raw, 16) >>> 0;
+    if (/^\d{1,10}$/.test(raw)) return Number(raw) >>> 0;
+    return hashSeed(raw);
+  }
+  // Mulberry32: a small deterministic stream. Spawn and offers get separate salts so a
+  // faster kill rate, which only changes when level-up offers are drawn, cannot reshuffle
+  // the hostile wave a seed is meant to replay.
+  function makeRng(seed) {
+    let cursor = seed >>> 0;
+    return () => {
+      cursor |= 0; cursor = cursor + 0x6D2B79F5 | 0;
+      let next = Math.imul(cursor ^ cursor >>> 15, 1 | cursor);
+      next = next + Math.imul(next ^ next >>> 7, 61 | next) ^ next;
+      return ((next ^ next >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  function freshSeed() {
+    // Tests stub Math.random, so a "random" seed stays deterministic inside the suite.
+    return (Math.floor(Math.random() * 0x100000000) ^ hashSeed(String(Math.random()))) >>> 0;
+  }
+  let runSeed = 0, runMode = 'free', runDay = '';
+  let spawnRng = Math.random, offerRng = Math.random;
+  let pendingSeed = null, pendingMode = 'free';
+  const LAST_KEY = 'skyhold-survivor-last';
+  let lastRun = null, shareBooted = false, shareWeapon = null;
+  function armRunRng(seed, mode, day) {
+    runSeed = seed >>> 0; runMode = mode; runDay = day || '';
+    spawnRng = makeRng(runSeed ^ SPAWN_SALT);
+    offerRng = makeRng(runSeed ^ OFFER_SALT);
+  }
+  function readJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      return parsed == null ? fallback : parsed;
+    } catch { return fallback; }
+  }
+  function writeJson(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Play without persistence. */ }
+  }
+  function loadHistory() {
+    const saved = readJson(HISTORY_KEY, []);
+    return Array.isArray(saved) ? saved.filter(entry => entry && typeof entry === 'object').slice(0, HISTORY_LIMIT) : [];
+  }
+  function loadRecords() {
+    const parsed = readJson(RECORDS_KEY, {});
+    const saved = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    const weaponsSaved = saved.weapons && typeof saved.weapons === 'object' && !Array.isArray(saved.weapons) ? saved.weapons : {};
+    const daily = saved.daily && typeof saved.daily === 'object' ? saved.daily : { day: '', best: 0 };
+    return {
+      runs: Number(saved.runs) || 0,
+      weapons: weaponsSaved,
+      daily: { day: typeof daily.day === 'string' ? daily.day : '', best: Number(daily.best) || 0 }
+    };
+  }
+  function loadLastRun() {
+    const saved = readJson(LAST_KEY, null);
+    if (!saved || typeof saved !== 'object' || !weapons[saved.weapon]) return null;
+    const seed = Number(saved.seed);
+    if (!Number.isFinite(seed)) return null;
+    return { seed: seed >>> 0, mode: saved.mode === 'daily' ? 'daily' : saved.mode === 'seeded' ? 'seeded' : 'free', weapon: saved.weapon, day: saved.day || '' };
+  }
+  function saveLastRun() {
+    if (lastRun) writeJson(LAST_KEY, lastRun);
+  }
+  lastRun = loadLastRun();
+  let history = loadHistory();
+  let records = loadRecords();
+  function weaponRecord(id) {
+    const saved = records.weapons[id] || {};
+    return { best: Number(saved.best) || 0, threat: Number(saved.threat) || 0, evolved: !!saved.evolved };
+  }
+  function dailyBest(day = todayStamp()) {
+    return records.daily.day === day ? records.daily.best : 0;
+  }
+  function loadHangar() {
+    const parsed = readJson(HANGAR_KEY, {});
+    const saved = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    const owned = {}, equipped = {};
+    for (const id of DOCTRINE_IDS) {
+      owned[id] = !!(saved.owned && saved.owned[id]);
+      equipped[id] = owned[id] && !!(saved.equipped && saved.equipped[id]);
+    }
+    return { salvage: Math.max(0, Number(saved.salvage) || 0), owned, equipped };
+  }
+  let hangar = loadHangar();
+  let lastSalvage = 0;
+  function saveHangar() { writeJson(HANGAR_KEY, hangar); }
+  function doctrineOn(id) {
+    return !!(state && state.kit && state.kit[id]);
+  }
+  function snapshotKit(mode) {
+    const kit = {};
+    // Daily is a shared field. Hangar doctrines stay equipped for the next free run,
+    // but they do not change today's UTC sortie.
+    for (const id of DOCTRINE_IDS) kit[id] = mode !== 'daily' && hangar.owned[id] && hangar.equipped[id];
+    return kit;
+  }
+  function salvageFor(entry) {
+    return Math.max(8, Math.floor((entry.score || 0) / 10) + (entry.threat || 1) * 6 + (entry.evolved ? 30 : 0));
   }
   const stars = Array.from({ length: 65 }, (_, i) => ({ x: (i * 137.7) % W, y: (i * 83.3) % H, size: i % 4 === 0 ? 1.6 : .8 }));
   const rank = id => state.build[id] || 0;
@@ -257,55 +418,370 @@
     return PATTERN_BY_RANK[rankNow - 1];
   };
   const moveSpeed = () => 270;
-  const spawnDelay = threat => Math.max(.3, 1.2 - threat * .06);
+  function spawnDelay(threat) {
+    const early = Math.max(.3, 1.2 - threat * .06);
+    if (threat < LATE_THREAT) return early;
+    // Threat 11 still uses the early curve. From threat 12 the interval falls slowly and
+    // never reaches the old .3s floor, so a long run stays readable.
+    const held = Math.max(.3, 1.2 - (LATE_THREAT - 1) * .06);
+    return Math.max(LATE_SPAWN_FLOOR, held - (threat - (LATE_THREAT - 1)) * .02);
+  }
 
   function reset() {
+    if (state && (state.phase === 'combat' || state.phase === 'upgrade')) recordRun();
     state = { phase: 'ready', weaponId: null, health: 100, score: 0, kills: 0, level: 1, xp: 0, build: {},
       enemies: [], bullets: [], mines: [], burns: [], wells: [], zeros: [], particles: [], effects: [], spawnClock: .6,
+      pendingShards: [], hitStop: 0, shake: 0, seed: 0, mode: 'free', day: '', logged: false,
+      kit: {}, rerolls: 0, secondWind: false,
       pilot: { x: 240, y: 545, hitTimer: 0, angle: -Math.PI / 2, vx: 0, vy: 0 },
-      weapons: [], runTime: 0, threat: 1, choices: [] };
-    paused = false; keys.clear(); pointer = null;
+      weapons: [], runTime: 0, threat: 1, choices: [], integrityWarned: false, fieldFullNoted: false };
+    paused = false; keys.clear(); pointer = null; manualHold = false; restartArmed = false; restartConfirm = 0;
+    replayArmed = null; replayConfirm = 0;
+    pendingSeed = null; pendingMode = 'free';
+    if ($('seed-input')) $('seed-input').value = '';
+    if (!shareBooted) { shareBooted = true; applyShareUrl(); }
+    else writeShareUrl();
+    armRunRng(freshSeed(), 'free', '');
     clearTimeout(bannerTimer); $('banner').classList.remove('visible');
+    clearTimeout(copyFlashTimer);
+    if ($('copy-seed')) $('copy-seed').textContent = 'Copy link';
     $('auto-fire').checked = autoFire; closeUpgrade();
     overlay('ONE PILOT. SIX WEAPONS.', 'Choose your<br>weapon.',
-      'Your weapon aims and fires automatically. Pick one of six — it is locked until you restart. Dodge, earn XP, rank it up, and evolve it. Keep the base alive.',
+      'Your weapon aims and fires automatically. Pick one of six — tap a card or press 1–6. Each card names the passive that weapon pairs with to evolve. It stays locked until you restart. Dodge, earn XP, rank it up, and evolve it. Keep the base alive.',
       'Start surviving', 'AUTO AIM · LOCKED WEAPON · EVOLUTIONS');
     renderWeaponPicker(); showWeaponPicker();
     message('Pick a weapon. It is locked for this run.');
     renderLoadout(); updateUI();
     renderAudioUI();
+    renderMotionUI();
+    renderHistory();
+    renderHangar();
+    if (shareWeapon && state.phase === 'ready') {
+      const id = shareWeapon; shareWeapon = null;
+      chooseWeapon(id);
+    }
   }
 
+  function setOverlayMode(mode) {
+    const layer = $('overlay');
+    if (!layer || !layer.classList) return;
+    layer.classList.remove('picking');
+    layer.classList.remove('paused-field');
+    layer.classList.remove('lost-field');
+    if (mode) layer.classList.add(mode);
+  }
   function overlay(kicker, title, text, action, note) {
     $('overlay-kicker').textContent = kicker; $('overlay-title').innerHTML = title;
     $('overlay-text').textContent = text; $('overlay-action').innerHTML = action + ' <span>→</span>';
     $('overlay-note').textContent = note; $('overlay').hidden = false;
+    setOverlayMode('');
+    if ($('overlay-replay')) $('overlay-replay').hidden = true;
+    if ($('overlay-restart')) $('overlay-restart').hidden = true;
   }
   function renderWeaponPicker() {
     const picker = $('class-picker'); picker.replaceChildren();
-    for (const id of WEAPON_IDS) {
+    for (const [index, id] of WEAPON_IDS.entries()) {
       const data = weapons[id], card = document.createElement('button');
       card.className = 'class-card'; card.dataset.weaponId = id; card.type = 'button';
+      card.title = data.description;
       if (state.weaponId === id) card.classList.add('selected');
+      const slot = document.createElement('span'); slot.className = 'class-key'; slot.textContent = String(index + 1);
       const icon = document.createElement('span'); icon.className = 'class-icon'; icon.textContent = data.icon;
       const name = document.createElement('strong'); name.textContent = data.name;
       const tag = document.createElement('span'); tag.className = 'class-tag'; tag.textContent = data.tag;
-      const description = document.createElement('span'); description.className = 'class-description'; description.textContent = data.description;
-      card.append(icon, tag, name, description);
+      const description = document.createElement('span'); description.className = 'class-description';
+      const evoId = EVOLUTION_IDS.find(key => evolutions[key].from === id);
+      const pair = evoId ? upgrades[evolutions[evoId].requires] : null;
+      description.textContent = (data.blurb || data.description) + (pair ? ' Pairs with ' + pair.name + '.' : '');
+      const record = weaponRecord(id);
+      const meta = document.createElement('span'); meta.className = 'class-record';
+      meta.textContent = record.best
+        ? 'BEST ' + record.best.toLocaleString() + ' · THREAT ' + record.threat + (record.evolved ? ' · EVOLVED' : '')
+        : 'NO SORTIE YET';
+      if (lastRun && lastRun.weapon === id) {
+        card.classList.add('last');
+        meta.textContent += ' · LAST';
+      }
+      if (shareWeapon === id) {
+        card.classList.add('selected');
+        meta.textContent += ' · SHARED';
+      }
+      card.append(slot, icon, tag, name, description, meta);
       card.addEventListener('click', () => chooseWeapon(id));
       picker.append(card);
     }
     picker.hidden = false;
+    renderSeedPanel();
   }
-  function showWeaponPicker() { const picker = $('class-picker'); picker.hidden = false; $('overlay-action').hidden = true; }
-  function hideWeaponPicker() { $('class-picker').hidden = true; $('overlay-action').hidden = false; }
+  function showWeaponPicker() {
+    const picker = $('class-picker'); picker.hidden = false; $('overlay-action').hidden = true;
+    if ($('seed-panel')) $('seed-panel').hidden = false;
+    if ($('overlay-replay')) {
+      const canReplay = !!(lastRun && lastRun.weapon);
+      $('overlay-replay').hidden = !canReplay;
+      $('overlay-replay').textContent = 'Replay last sortie';
+    }
+    setOverlayMode('picking');
+  }
+  function hideWeaponPicker() {
+    $('class-picker').hidden = true; $('overlay-action').hidden = false;
+    if ($('seed-panel')) $('seed-panel').hidden = true;
+    setOverlayMode('');
+  }
+  function renderSeedPanel() {
+    const panel = $('seed-panel'), input = $('seed-input'), daily = $('daily-run'), note = $('seed-note');
+    if (!panel) return;
+    panel.hidden = state.phase !== 'ready';
+    if (input && pendingMode !== 'daily' && pendingSeed == null && !input.value) input.placeholder = 'RANDOM';
+    if (daily) {
+      daily.setAttribute('aria-pressed', String(pendingMode === 'daily'));
+      daily.textContent = pendingMode === 'daily' ? 'Daily armed' : 'Daily run';
+    }
+    if (note) {
+      const day = todayStamp();
+      const resetIn = dailyResetLabel();
+      note.textContent = pendingMode === 'daily'
+        ? 'DAILY ' + day + ' · SEED ' + formatSeed(dailySeed(day)) + ' · BEST ' + dailyBest(day).toLocaleString()
+          + (resetIn ? ' · RESETS IN ' + resetIn : '')
+        : 'Leave the seed blank for a new field. Daily uses the UTC date.';
+    }
+    renderRunHud();
+    writeShareUrl();
+  }
+  function typedSeed() {
+    const typed = $('seed-input') ? String($('seed-input').value || '').trim() : '';
+    return typed ? parseSeed(typed) : null;
+  }
+  function visibleSeedLabel() {
+    const resetIn = (state.mode === 'daily' || pendingMode === 'daily') ? dailyResetLabel() : '';
+    const suffix = resetIn ? ' · ' + resetIn : '';
+    if (state.seed) return (state.mode === 'daily' ? 'DAILY ' : 'SEED ') + formatSeed(state.seed) + (state.mode === 'daily' ? suffix : '');
+    if (pendingMode === 'daily') return 'DAILY ' + formatSeed(dailySeed()) + suffix;
+    const parsed = typedSeed();
+    return parsed == null ? 'SEED —' : 'SEED ' + formatSeed(parsed);
+  }
+  function sortieNote() {
+    const id = state.weaponId ? activeWeaponId() : null;
+    const name = id ? String(upgradeData(id).name || id).toUpperCase() : '';
+    const seed = (state.mode === 'daily' ? 'DAILY ' : 'SEED ') + formatSeed(state.seed || runSeed);
+    return [name, seed, 'THREAT ' + (state.threat || 1), 'INTEGRITY ' + Math.ceil(state.health) + '%'].filter(Boolean).join(' · ');
+  }
+  function shareParams() {
+    const search = typeof location !== 'undefined' ? String(location.search || '') : '';
+    const params = {};
+    try {
+      for (const part of search.replace(/^\?/, '').split('&')) {
+        if (!part) continue;
+        const split = part.indexOf('=');
+        const key = decodeURIComponent(split < 0 ? part : part.slice(0, split));
+        const value = decodeURIComponent(split < 0 ? '' : part.slice(split + 1));
+        params[key] = value;
+      }
+    } catch { return {}; }
+    return params;
+  }
+  function writeShareUrl() {
+    if (typeof history === 'undefined' || typeof history.replaceState !== 'function' || typeof location === 'undefined') return;
+    let search = '';
+    if (state.mode === 'daily' || pendingMode === 'daily') search = '?daily=1';
+    else {
+      const typed = typedSeed();
+      const seed = state.seed || typed;
+      if (seed) search = '?seed=' + formatSeed(seed);
+    }
+    const weapon = state.weaponId || shareWeapon;
+    if (weapon && WEAPON_IDS.includes(weapon)) search += (search ? '&' : '?') + 'weapon=' + weapon;
+    history.replaceState(null, '', (location.pathname || './') + search);
+  }
+  function applyShareUrl() {
+    const params = shareParams();
+    const requested = String(params.weapon || '').toLowerCase();
+    shareWeapon = WEAPON_IDS.includes(requested) ? requested : null;
+    if (params.daily === '1') { armDaily(); return; }
+    if (!params.seed || !$('seed-input')) return;
+    $('seed-input').value = params.seed;
+    lockPendingSeed();
+    renderSeedPanel();
+  }
+  function shareLink() {
+    writeShareUrl();
+    const seed = seedToCopy();
+    if (!seed) return '';
+    if (typeof location === 'undefined') return seed;
+    return (location.pathname || './') + (location.search || ('?seed=' + seed));
+  }
+  function dailyResetLabel() {
+    if (typeof Date !== 'function') return '';
+    const now = new Date();
+    const next = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+    const minutes = Math.max(1, Math.ceil((next - now.getTime()) / 60000));
+    const hours = Math.floor(minutes / 60);
+    const remain = minutes % 60;
+    return hours ? hours + 'h ' + remain + 'm' : remain + 'm';
+  }
+  function seedToCopy() {
+    if (state.seed) return formatSeed(state.seed);
+    if (pendingMode === 'daily') return formatSeed(dailySeed());
+    const parsed = typedSeed();
+    return parsed == null ? '' : formatSeed(parsed);
+  }
+  function threatEta(runTime = state.runTime) {
+    const into = (runTime || 0) % THREAT_RATE;
+    return Math.max(1, Math.ceil(THREAT_RATE - into));
+  }
+  function renderThreatHud() {
+    const live = state.phase === 'combat' || state.phase === 'upgrade';
+    const eta = live ? ' · ' + threatEta() + 's' : '';
+    $('threat').innerHTML = '∞<span> THREAT ' + state.threat + eta + '</span>';
+  }
+  function liveSiege() {
+    return (state.enemies || []).find(enemy => enemy.hp > 0 && enemy.type === 'boss');
+  }
+  function siegeHint(threat = state.threat) {
+    const siege = liveSiege();
+    if (siege) {
+      const name = siege.role === 'warden' ? 'WARDEN' : 'CARRIER';
+      return siege.phase ? name + ' P' + siege.phase : name;
+    }
+    const next = (threat || 1) + 1;
+    if (next % 8 === 0) return 'WARDEN NEXT';
+    if (next % BOSS_EVERY === 0) return 'CARRIER NEXT';
+    return '';
+  }
+  function renderRunHud() {
+    if ($('run-score')) $('run-score').textContent = Number(state.score || 0).toLocaleString();
+    if ($('run-kills')) $('run-kills').textContent = String(state.kills || 0);
+    if ($('run-hostiles')) $('run-hostiles').textContent = hostilesLabel();
+    if ($('hostiles')) $('hostiles').textContent = hostilesLabel() + ' ON FIELD';
+    if ($('run-rank')) {
+      const id = state.weaponId;
+      const evolved = !!(id && EVOLUTION_IDS.some(evoId => rank(evoId) > 0));
+      const evoId = id && EVOLUTION_IDS.find(key => evolutions[key].from === id);
+      const evo = evoId ? evolutions[evoId] : null;
+      const ready = !!(evo && evolutionReady(evoId, id, evo.requires));
+      const shown = id ? upgradeData(evolved ? activeWeaponId() : id) : null;
+      const name = shown && shown.name ? String(shown.name).toUpperCase() + ' ' : '';
+      $('run-rank').textContent = !id ? '—' : name + (evolved ? 'EVO' : ready ? 'READY' : rank(id) + '/' + weapons[id].max);
+    }
+    if ($('run-time')) $('run-time').textContent = formatTime(state.runTime || 0);
+    if ($('run-siege')) {
+      const live = state.phase === 'combat' || state.phase === 'upgrade';
+      $('run-siege').textContent = live ? siegeHint() : '';
+    }
+    if ($('run-mines')) {
+      const id = state.weaponId ? activeWeaponId() : null;
+      const minesLive = id === 'mines' || id === 'cluster';
+      $('run-mines').hidden = !minesLive;
+      $('run-mines').innerHTML = minesLive ? 'CHARGES <strong>' + ((state.mines || []).length) + '/' + mineCap() + '</strong>' : '';
+    }
+    if ($('run-zeros')) {
+      const zerosLive = (state.weaponId ? activeWeaponId() : null) === 'absolute';
+      $('run-zeros').hidden = !zerosLive;
+      $('run-zeros').innerHTML = zerosLive ? 'FIELDS <strong>' + ((state.zeros || []).length) + '/' + ZERO_CAP + '</strong>' : '';
+    }
+    if ($('run-wells')) {
+      const wellsLive = (state.weaponId ? activeWeaponId() : null) === 'singularity';
+      const well = (state.wells || []).find(entry => entry.life > 0);
+      $('run-wells').hidden = !wellsLive;
+      $('run-wells').innerHTML = !wellsLive ? ''
+        : well ? 'WELL <strong>' + Math.max(1, Math.ceil(well.life)) + 's</strong>'
+        : 'WELL <strong>—</strong>';
+    }
+    if ($('run-kit')) {
+      const kit = liveKitLabel();
+      $('run-kit').hidden = !kit;
+      $('run-kit').textContent = kit;
+    }
+    if ($('run-seed')) $('run-seed').textContent = visibleSeedLabel();
+    if ($('copy-seed')) $('copy-seed').disabled = !seedToCopy();
+    const id = state.weaponId ? activeWeaponId() : null;
+    if ($('shot-total') && (id === 'mines' || id === 'cluster')) $('shot-total').textContent = shotTotalLabel(id);
+    renderThreatHud();
+  }
+  function liveKitLabel() {
+    const live = state.phase === 'combat' || state.phase === 'upgrade' || state.phase === 'lost';
+    if (!live || state.mode === 'daily') return '';
+    const bits = [];
+    if (state.kit && state.kit.reroll) bits.push(state.rerolls > 0 ? 'REROLL' : 'REROLL USED');
+    if (state.kit && state.kit.scavenger) bits.push('SCAVENGER');
+    if (state.kit && state.kit.secondWind) bits.push(state.secondWind ? 'WIND' : 'WIND USED');
+    return bits.join(' · ');
+  }
+  function restoreCopyLabel() {
+    if ($('copy-seed')) $('copy-seed').textContent = 'Copy link';
+  }
+  function copyCurrentSeed() {
+    const seed = seedToCopy();
+    if (!seed) { message('No seed to copy yet.'); renderRunHud(); return ''; }
+    const text = shareLink() || seed;
+    const clipboard = typeof navigator !== 'undefined' && navigator.clipboard;
+    if (clipboard && typeof clipboard.writeText === 'function') clipboard.writeText(text).catch(() => {});
+    message(text === seed ? 'Copied seed ' + seed + '.' : 'Copied share link for seed ' + seed + '.');
+    if ($('copy-seed')) {
+      $('copy-seed').textContent = 'Copied';
+      clearTimeout(copyFlashTimer);
+      copyFlashTimer = setTimeout(restoreCopyLabel, 1400);
+    }
+    return text;
+  }
+  function weaponSlotFromCode(code) {
+    const digit = /^Digit([1-6])$/.exec(code) || /^Numpad([1-6])$/.exec(code);
+    return digit ? Number(digit[1]) - 1 : -1;
+  }
+  function typingInField(target) {
+    return !!(target && typeof target.closest === 'function' && target.closest('input, textarea'));
+  }
+  function evolutionNeedText(forLoadout) {
+    if (!state.weaponId || evolutions[activeWeaponId()]) return '';
+    const evo = EVOLUTION_IDS.map(evoId => evolutions[evoId]).find(entry => entry.from === state.weaponId);
+    if (!evo) return '';
+    const missing = [];
+    if (rank(state.weaponId) < weapons[state.weaponId].max) missing.push('rank ' + weapons[state.weaponId].max);
+    if (rank(evo.requires) <= 0) missing.push(upgrades[evo.requires].name);
+    if (missing.length) {
+      return forLoadout
+        ? 'Evolves into ' + evo.name + ' · needs ' + missing.join(' and ') + '.'
+        : evo.name + ' needs ' + missing.join(' and ') + '.';
+    }
+    return forLoadout ? evo.name + ' is ready. Take it on the next level-up.' : evo.name + ' is ready.';
+  }
+  function dailyHangarOff() {
+    return pendingMode === 'daily' || (state.mode === 'daily' && (state.phase === 'combat' || state.phase === 'upgrade' || state.phase === 'lost'));
+  }
+  function armDaily() {
+    if (pendingMode === 'daily' && state.phase === 'ready') {
+      pendingMode = 'free'; pendingSeed = null;
+      if ($('seed-input')) $('seed-input').value = '';
+      renderSeedPanel(); writeShareUrl(); renderHangar();
+      message('Daily run cancelled. Leave the seed blank for a new field.');
+      return;
+    }
+    pendingMode = 'daily'; pendingSeed = dailySeed();
+    if ($('seed-input')) $('seed-input').value = 'DAILY';
+    renderSeedPanel();
+    writeShareUrl();
+    renderHangar();
+    message('Daily run armed. Pick a weapon to fly today\'s field.');
+  }
+  function lockPendingSeed() {
+    if (pendingSeed != null) return;
+    const typed = $('seed-input') ? $('seed-input').value : '';
+    const parsed = parseSeed(typed);
+    if (parsed == null) { pendingMode = 'free'; return; }
+    pendingSeed = parsed;
+    pendingMode = /^daily$/i.test(String(typed).trim()) ? 'daily' : 'seeded';
+  }
   // Choosing a weapon is the real start of a run: it locks the only weapon and begins combat.
   function chooseWeapon(id) {
     if (state.phase !== 'ready' || !WEAPON_IDS.includes(id)) return;
+    lockPendingSeed();
     state.weaponId = id; state.build[id] = 1;
     hideWeaponPicker(); beginRun();
   }
   function message(text) { $('status').textContent = text; }
+  function integrityHitNote(text) {
+    message(state.health <= 30 ? text + ' Base integrity is low.' : text);
+  }
   function announce(text) {
     $('banner').textContent = text; $('banner').classList.add('visible');
     clearTimeout(bannerTimer); bannerTimer = setTimeout(() => $('banner').classList.remove('visible'), 1500);
@@ -315,24 +791,50 @@
     // Combat start is a gesture-driven event, so it is the safe place to open the audio graph.
     unlockAudio();
     if (!state.weaponId) { state.weaponId = 'blaster'; if (!rank('blaster')) state.build.blaster = 1; }
+    lockPendingSeed();
+    const seed = pendingSeed != null ? pendingSeed : freshSeed();
+    const mode = pendingSeed != null ? pendingMode : 'free';
+    const day = mode === 'daily' ? todayStamp() : '';
+    armRunRng(seed, mode, day);
+    pendingSeed = null; pendingMode = 'free';
+    state.seed = runSeed; state.mode = runMode; state.day = runDay;
+    state.logged = false;
+    state.kit = snapshotKit(runMode);
+    state.rerolls = state.kit.reroll ? 1 : 0;
+    state.secondWind = !!state.kit.secondWind;
+    lastRun = { seed: runSeed, mode: runMode, weapon: state.weaponId, day: runDay };
+    saveLastRun();
     state.phase = 'combat'; state.spawnClock = .6; syncWeapons();
     $('overlay').hidden = true;
+    if ($('overlay-restart')) $('overlay-restart').hidden = true;
     announce('HOSTILES INBOUND');
-    message(upgradeData(activeWeaponId()).name + ' locked in. Defeat enemies to earn XP and evolve it.');
-    renderLoadout(); updateUI(); canvas.focus({ preventScroll: true });
+    message(upgradeData(activeWeaponId()).name + ' locked in · seed ' + formatSeed(runSeed) + '. Defeat enemies to earn XP and evolve it.');
+    renderLoadout(); renderHangar(); updateUI(); writeShareUrl(); canvas.focus({ preventScroll: true });
   }
   function updateUI() {
-    $('health').innerHTML = Math.ceil(state.health) + '<span>%</span>';
+    const lowIntegrity = state.health <= 30;
+    $('health').innerHTML = Math.ceil(state.health) + '<span>%</span>' + (lowIntegrity ? '<span> LOW</span>' : '');
     $('health-bar').style.width = state.health + '%';
-    $('health-bar').style.background = state.health <= 30 ? '#ff7984' : '#65e5dd';
-    $('threat').innerHTML = '∞<span> THREAT ' + state.threat + '</span>';
+    $('health-bar').style.background = lowIntegrity ? '#ff7984' : '#65e5dd';
+    if ($('health-bar').classList) {
+      if (lowIntegrity) $('health-bar').classList.add('low');
+      else $('health-bar').classList.remove('low');
+    }
+    renderThreatHud();
     $('level').textContent = 'LV ' + state.level;
     $('xp-label').textContent = 'XP ' + state.xp + ' / ' + nextLevelXP(state.level);
     $('xp-bar').style.width = Math.min(100, state.xp / nextLevelXP(state.level) * 100) + '%';
     $('next-level').textContent = Math.max(0, nextLevelXP(state.level) - state.xp) + ' XP';
     $('kills').textContent = state.kills;
-    $('hostiles').textContent = aliveCount() + ' ON FIELD';
+    $('hostiles').textContent = hostilesLabel() + ' ON FIELD';
     $('score').textContent = 'SCORE ' + state.score; $('best').textContent = best;
+    renderRunHud();
+    if ($('seed-readout')) {
+      $('seed-readout').textContent = state.seed
+        ? (state.mode === 'daily' ? 'DAILY ' : 'SEED ') + formatSeed(state.seed)
+        : 'SEED —';
+    }
+    if ($('daily-best')) $('daily-best').textContent = dailyBest().toLocaleString();
     $('phase').textContent = paused ? 'OPERATIONS PAUSED' : ({ ready: 'AWAITING PILOT', combat: 'SURVIVAL ACTIVE', upgrade: 'CHOOSE AN UPGRADE', lost: 'BASE LOST' })[state.phase];
     $('phase-tag').textContent = paused ? 'PAUSED' : ({ ready: 'READY', combat: 'LIVE', upgrade: 'LEVEL UP', lost: 'LOST' })[state.phase];
     $('pause').disabled = state.phase !== 'combat';
@@ -345,6 +847,8 @@
     $('shot-total').textContent = id ? shotTotalLabel(id) : 'Pick a weapon to see its firing profile.';
     $('rate-stat').textContent = data ? rateLabel(data) : '—';
     $('auto-fire').disabled = state.phase === 'upgrade';
+    renderAutoFireUI();
+    renderRestartUI();
     $('build-count').textContent = Object.values(state.build).reduce((sum, count) => sum + count, 0) + ' UPGRADES';
     $('weapon-count').textContent = data ? '1 WEAPON · ' + data.tag : 'NO WEAPON';
   }
@@ -401,10 +905,12 @@
       arc: 'arc laser · pierces every enemy in the aim line, 5 ticks per second',
       orbit: 'asteroid belt · ' + orbitRockCount() + ' rock' + (orbitRockCount() === 1 ? '' : 's') + ' in orbit, contact damage, no aiming',
       twin: 'planetary ring · ' + orbitRockCount() + ' rocks, faster spin, harder contact',
-      mines: 'mine layer · ' + (mineRank() >= 4 ? '2 charges' : '1 charge') + ' per drop · cap ' + mineCap()
+      mines: 'mine layer · ' + (mineRank() >= 4 ? '2 charges' : '1 charge') + ' per drop · live '
+        + ((state.mines || []).length) + '/' + mineCap()
         + ' · charges roll with your momentum'
         + (rank('pierce') > 0 ? ' · phase fuse' : rank('blast') > 0 ? ' · volatile burn' : ''),
-      cluster: 'cluster mines · detonations scatter sub-charges that inherit the blast'
+      cluster: 'cluster mines · live ' + ((state.mines || []).length) + '/' + mineCap()
+        + ' · detonations scatter sub-charges that inherit the blast'
     })[id] || '';
   }
   function renderLoadout() {
@@ -419,17 +925,21 @@
       const badge = document.createElement('span'); badge.className = 'loadout-rank';
       badge.textContent = evolved ? 'EVOLVED WEAPON' : 'LOCKED · RANK ' + rank(state.weaponId) + ' / ' + weapons[state.weaponId].max;
       row.append(icon, name, badge); loadout.append(row);
-      // A field evolution names its extra cadence on a second line, so the moment the run
-      // evolves the build list itself says what changed.
+      const line = document.createElement('p'); line.className = 'loadout-detail';
       if (id === 'singularity' || id === 'absolute') {
-        const line = document.createElement('p'); line.className = 'loadout-detail';
+        // A field evolution names its extra cadence on a second line, so the moment the run
+        // evolves the build list itself says what changed.
         line.textContent = id === 'singularity'
           ? 'Collapse well every ' + SINGULARITY_WELL_EVERY + 'th volley · '
             + SINGULARITY_WELL_RADIUS + ' px · ' + SINGULARITY_WELL_LIFE + 's · implodes on expiry'
           : 'Frost field on crawl · ' + ZERO_RADIUS + ' px · ' + ZERO_LIFE + 's · '
             + ZERO_PULSE_STACKS + ' stacks / ' + ZERO_PULSE + 's · burst ' + ZERO_BURST_STACKS + ' · cap ' + ZERO_CAP;
-        loadout.append(line);
+      } else if (!evolved) {
+        line.textContent = evolutionNeedText(true);
+      } else {
+        line.textContent = upgradeData(id).description;
       }
+      if (line.textContent) loadout.append(line);
     }
     // Only passives live in the generic list; the weapon and its evolution are the core row.
     const owned = Object.entries(state.build).filter(([key, count]) => count > 0 && upgrades[key]);
@@ -446,13 +956,21 @@
       const badge = document.createElement('span'); badge.className = 'loadout-rank';
       badge.textContent = id === 'repair' ? count + ' USED' : 'RANK ' + count + ' / ' + data.max;
       row.append(icon, name, badge); loadout.append(row);
+      const hint = currentPassiveHint(id);
+      if (hint) {
+        const line = document.createElement('p'); line.className = 'loadout-detail';
+        line.textContent = hint; loadout.append(line);
+      }
     }
   }
 
-  function gainXP(amount) { state.xp += amount; }
+  function gainXP(amount) {
+    const bonus = doctrineOn('scavenger') ? Math.ceil(amount * .1) : 0;
+    state.xp += amount + bonus;
+  }
   function shuffle(list) {
     for (let i = list.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j], list[i]];
+      const j = Math.floor(offerRng() * (i + 1)); [list[i], list[j]] = [list[j], list[i]];
     }
     return list;
   }
@@ -480,12 +998,54 @@
     if (!choices.length) choices.push('repair');
     return choices;
   }
-  function requestUpgrade() {
-    if (paused || state.phase !== 'combat' || state.xp < nextLevelXP(state.level)) return false;
-    state.xp -= nextLevelXP(state.level); state.level++; state.phase = 'upgrade';
-    keys.clear(); pointer = null;
-    state.choices = pickChoices();
-    $('upgrade-kicker').textContent = 'LEVEL ' + state.level + ' UNLOCKED';
+  function nextRankHint(id) {
+    const next = rank(id) + 1;
+    if (!weapons[id] || next > weapons[id].max) return '';
+    if (isBulletWeapon(id)) {
+      const pattern = PATTERN_BY_RANK[next - 1];
+      return 'Next rank fires ' + pattern.bursts + '×' + pattern.parallel + '.';
+    }
+    if (id === 'orbit') return 'Next rank keeps ' + ORBIT_ROCKS_BY_RANK[next - 1] + ' rocks in orbit.';
+    if (id === 'mines') {
+      const drops = next >= 4 ? 2 : 1;
+      const cap = next >= weapons.mines.max ? MINE_CAP_MAXED : MINE_CAP;
+      return 'Next rank drops ' + drops + ' charge' + (drops === 1 ? '' : 's') + ' per cycle · cap ' + cap + '.';
+    }
+    return '';
+  }
+  function nextPassiveHint(id) {
+    const next = rank(id) + 1;
+    const weapon = state.weaponId;
+    if (id === 'pierce') {
+      if (weapon === 'mines') return 'Next rank arms a ' + (MINE_FUSE_BASE + next * MINE_FUSE_PER_RANK) + ' px fuse.';
+      if (weapon === 'orbit') return 'Next rank shortens rock contact to ' + Math.max(.1, ORBIT_HIT_INTERVAL - next * .04).toFixed(2) + 's.';
+      return 'Next rank passes through ' + next + ' enem' + (next === 1 ? 'y' : 'ies') + '.';
+    }
+    if (id === 'blast') {
+      if (weapon === 'mines') return 'Next rank widens the blast by ' + (MINE_VOLATILE_RADIUS * next) + ' px and leaves a burn.';
+      if (weapon === 'orbit') return 'Next rank detonates rock contacts in a ' + (30 + next * 14) + ' px radius.';
+      return 'Next rank explodes in a ' + (28 + next * 12) + ' px radius.';
+    }
+    return '';
+  }
+  function currentPassiveHint(id) {
+    const owned = rank(id);
+    const weapon = state.weaponId ? activeWeaponId() : state.weaponId;
+    if (!owned) return '';
+    if (id === 'pierce') {
+      if (weapon === 'mines' || weapon === 'cluster') return 'Arms a ' + (MINE_FUSE_BASE + owned * MINE_FUSE_PER_RANK) + ' px fuse.';
+      if (weapon === 'orbit' || weapon === 'twin') return 'Rock contact every ' + Math.max(.1, ORBIT_HIT_INTERVAL - owned * .04).toFixed(2) + 's.';
+      return 'Passes through ' + owned + ' enem' + (owned === 1 ? 'y' : 'ies') + '.';
+    }
+    if (id === 'blast') {
+      if (weapon === 'mines' || weapon === 'cluster') return 'Widens the blast by ' + (MINE_VOLATILE_RADIUS * owned) + ' px and leaves a burn.';
+      if (weapon === 'orbit' || weapon === 'twin') return 'Rock contacts detonate in a ' + (30 + owned * 14) + ' px radius.';
+      return 'Explodes in a ' + (28 + owned * 12) + ' px radius.';
+    }
+    if (id === 'repair') return 'Restores 35 integrity each use, up to 100.';
+    return '';
+  }
+  function renderUpgradeChoices() {
     const container = $('upgrade-choices'); container.replaceChildren();
     state.choices.forEach((id, index) => {
       const data = upgradeData(id), card = document.createElement('button'); card.className = 'upgrade-card'; card.dataset.upgrade = id;
@@ -496,22 +1056,71 @@
         : id === state.weaponId ? 'WEAPON · RANK ' + (rank(id) + 1) + ' / ' + data.max
         : 'RANK ' + (rank(id) + 1) + ' / ' + data.max;
       const name = document.createElement('strong'); name.textContent = data.name;
-      const description = document.createElement('span'); description.className = 'upgrade-description'; description.textContent = data.description;
+      const hint = id === state.weaponId ? nextRankHint(id) : nextPassiveHint(id);
+      const description = document.createElement('span'); description.className = 'upgrade-description';
+      description.textContent = hint ? data.description + ' ' + hint : data.description;
       const pick = document.createElement('span'); pick.className = 'upgrade-pick'; pick.textContent = '[' + (index + 1) + '] SELECT UPGRADE →';
       card.append(icon, badge, name, description, pick); card.addEventListener('click', () => chooseUpgrade(id)); container.append(card);
     });
+    const reroll = $('upgrade-reroll');
+    const canReroll = state.phase === 'upgrade' && state.rerolls > 0;
+    if (reroll) {
+      reroll.hidden = !canReroll;
+      reroll.disabled = !canReroll;
+      reroll.textContent = canReroll ? 'Reroll offers · R' : 'Reroll offers';
+    }
+    if ($('upgrade-hint')) {
+      $('upgrade-hint').textContent = canReroll
+        ? 'CHOOSE WITH 1 / 2 / 3 · REROLL WITH R'
+        : 'CHOOSE WITH 1 / 2 / 3 OR TAP A CARD';
+    }
+    container.children[0]?.focus({ preventScroll: true });
+  }
+  function requestUpgrade() {
+    if (paused || state.phase !== 'combat' || state.xp < nextLevelXP(state.level)) return false;
+    state.xp -= nextLevelXP(state.level); state.level++; state.phase = 'upgrade';
+    keys.clear(); pointer = null; manualHold = false;
+    state.choices = pickChoices();
+    $('upgrade-kicker').textContent = 'LEVEL ' + state.level + ' UNLOCKED';
+    if ($('upgrade-description')) {
+      const id = state.weaponId ? activeWeaponId() : null;
+      const data = id ? upgradeData(id) : null;
+      const rankLabel = !id ? '' : evolutions[id] ? 'evolved' : 'rank ' + rank(state.weaponId) + '/' + weapons[state.weaponId].max;
+      const need = evolutionNeedText(false);
+      const integrity = 'Integrity ' + Math.ceil(state.health) + '%.';
+      $('upgrade-description').textContent = data
+        ? data.name + ' · ' + rankLabel + '. ' + integrity + ' ' + (need ? need + ' ' : '') + 'Pick one upgrade. Combat resumes after your choice.'
+        : integrity + ' Pick one upgrade. Combat resumes after your choice.';
+    }
+    renderUpgradeChoices();
     $('upgrade-modal').hidden = false; document.body.classList.add('choosing-upgrade');
     message('Level ' + state.level + '! Choose one upgrade to continue.'); updateUI();
-    container.children[0]?.focus({ preventScroll: true });
     sfx('ui', 880, .16);
     return true;
   }
-  function closeUpgrade() { $('upgrade-modal').hidden = true; document.body.classList.remove('choosing-upgrade'); }
+  function rerollChoices() {
+    if (state.phase !== 'upgrade' || state.rerolls <= 0) return false;
+    state.rerolls--;
+    state.choices = pickChoices();
+    renderUpgradeChoices();
+    message('Offers redrawn. Choose one upgrade to continue.');
+    sfx('ui', 640, .1);
+    return true;
+  }
+  function closeUpgrade() {
+    $('upgrade-modal').hidden = true; document.body.classList.remove('choosing-upgrade');
+    if ($('upgrade-reroll')) $('upgrade-reroll').hidden = true;
+  }
   function chooseUpgrade(id) {
     const data = upgradeData(id);
     if (state.phase !== 'upgrade' || !state.choices.includes(id) || !data) return;
     state.build[id] = rank(id) + 1;
-    if (id === 'repair') state.health = Math.min(100, state.health + 35);
+    let repaired = 0;
+    if (id === 'repair') {
+      const before = state.health;
+      state.health = Math.min(100, state.health + 35);
+      repaired = Math.round(state.health - before);
+    }
     if (data.ready) {
       // Evolution replace semantics: the base rank leaves the build and the evolved weapon
       // takes the slot with a fresh cooldown.
@@ -523,14 +1132,22 @@
     }
     syncWeapons();
     state.choices = []; state.phase = 'combat'; closeUpgrade(); renderLoadout();
-    message(data.name + ' acquired. Keep moving and let your weapon work.'); updateUI();
+    const ready = evolutionNeedText(false);
+    message(id === 'repair'
+      ? 'Emergency repair restored ' + repaired + ' integrity. Integrity ' + Math.ceil(state.health) + '%.'
+      : data.name + ' acquired. ' + (ready && /is ready/.test(ready) ? ready + ' ' : '') + 'Keep moving and let your weapon work.'); updateUI();
+    noteIntegrity();
     // Overflow XP can earn several levels. Each level still requires its own choice.
     if (!requestUpgrade()) canvas.focus({ preventScroll: true });
   }
 
   function threatFor(runTime) { return 1 + Math.floor(runTime / THREAT_RATE); }
   function spawnType(threat) {
-    const roll = Math.random();
+    const roll = spawnRng();
+    // New specialists only enter after the opening threats, so the first four threat
+    // steps keep the original drone / runner / tank mix for the same roll.
+    if (threat >= 6 && roll < .07) return 'splitter';
+    if (threat >= 5 && roll < .16) return 'lancer';
     if (threat >= 3 && roll < Math.min(.22, .08 + (threat - 3) * .02)) return 'tank';
     if (threat >= 2 && roll < Math.min(.55, .32 + (threat - 2) * .04)) return 'runner';
     return 'drone';
@@ -540,32 +1157,185 @@
     for (const enemy of state.enemies) if (enemy.hp > 0) alive++;
     return alive;
   }
+  function hostilesLabel() {
+    const alive = aliveCount();
+    return alive + '/' + MAX_ALIVE + (alive >= MAX_ALIVE ? ' FULL' : '');
+  }
   function spawnOne() {
     state.spawnClock = spawnDelay(state.threat);
-    if (aliveCount() >= MAX_ALIVE) return;
+    if (aliveCount() >= MAX_ALIVE) {
+      if (state.phase === 'combat' && !state.fieldFullNoted) {
+        state.fieldFullNoted = true;
+        message('The field is full. New hostiles wait until a slot frees.');
+      }
+      return;
+    }
+    state.fieldFullNoted = false;
     spawn(spawnType(state.threat));
+    // Packs start after the 300s checkpoint and only while the field still has room, so a
+    // late run gains bodies without pinning the alive cap on every tick.
+    if (state.threat >= LATE_THREAT && aliveCount() < PACK_ROOM && spawnRng() < PACK_CHANCE) {
+      spawn(spawnType(state.threat));
+      if (state.phase === 'combat') message('A pack entered the lane.');
+    }
   }
-  function spawn(type) {
+  function spawn(type, at) {
     const scale = 1 + (state.threat - 1) * .22;
+    const warden = type === 'warden';
     const data = {
       drone: { hp: 46 * scale, speed: 31 + state.threat * 2.2, radius: 13, xp: 5, damage: 7, color: '#ef829b' },
       runner: { hp: 30 * scale, speed: 56 + state.threat * 3.1, radius: 10, xp: 6, damage: 5, color: '#ffbd78' },
       tank: { hp: 170 * scale, speed: 22 + state.threat * 1.1, radius: 19, xp: 12, damage: 14, color: '#b59dff' },
-      boss: { hp: 3200 * scale, speed: 16, radius: 40, xp: 80, damage: 100, color: '#ff687e' }
+      lancer: { hp: 52 * scale, speed: 28 + state.threat * 1.6, radius: 12, xp: 8, damage: 9, color: '#f0e27a' },
+      splitter: { hp: 78 * scale, speed: 26 + state.threat * 1.4, radius: 16, xp: 10, damage: 10, color: '#ff9ad5' },
+      shard: { hp: 16 * scale, speed: 64 + state.threat * 2.8, radius: 7, xp: 2, damage: 3, color: '#ffc0e0' },
+      boss: { hp: 3200 * scale, speed: 16, radius: 40, xp: 80, damage: 100, color: '#ff687e' },
+      warden: { hp: 2800 * scale, speed: 12, radius: 38, xp: 90, damage: 100, color: '#ff8f5a' }
     }[type];
-    const x = type === 'boss' ? 240 : 85 + Math.random() * 310;
+    const hull = warden ? 'boss' : type;
+    const x = at ? at.x : (hull === 'boss' ? 240 : 85 + spawnRng() * 310);
+    const y = at ? at.y : -50;
     // status fields: cryoStacks/cryoFreezeStacks/chill/frozen drive Cryo, rad drives the stacking DoT,
     // charge/chargeTimer drive Gravity's magnet pull, driftX/driftY carry external forces
     // because x is recomputed from originX each frame. vx/vy are Gravity's collision
     // velocity, kept separate so drift semantics stay in place for the other weapons.
-    state.enemies.push({ ...data, type, maxHp: data.hp, x, originX: x, y: -50, time: 0, flash: 0, attackClock: 2,
-      chill: 0, cryoStacks: 0, cryoFreezeStacks: 0, frozen: false, rad: 0, charge: 0, chargeTimer: 0, driftX: 0, driftY: 0, vx: 0, vy: 0, impactClock: 0, orbitClock: 0 });
+    const enemy = { ...data, type: hull, role: warden ? 'warden' : hull === 'boss' ? 'carrier' : hull,
+      maxHp: data.hp, x, originX: x, y, time: 0, flash: 0, attackClock: 2,
+      chill: 0, cryoStacks: 0, cryoFreezeStacks: 0, frozen: false, rad: 0, charge: 0, chargeTimer: 0, driftX: 0, driftY: 0, vx: 0, vy: 0, impactClock: 0, orbitClock: 0,
+      telegraph: 0, diving: false, breach: false, phase: 1, summoned: false, strike: null };
+    // Elites keep the drone silhouette and only arrive once the early curve is behind us.
+    // The extra roll is gated so threat-1 spawns consume the same random stream as before.
+    if (type === 'drone' && state.threat >= 8 && spawnRng() < .14) {
+      enemy.elite = true; enemy.hp *= 1.55; enemy.maxHp = enemy.hp; enemy.xp += 3; enemy.damage += 2; enemy.radius += 2;
+    }
+    state.enemies.push(enemy);
+    return enemy;
+  }
+  function flushShards() {
+    const shards = state.pendingShards || [];
+    state.pendingShards = [];
+    // Splitter shards are the kill's leftover, so a full field still lets them in.
+    for (const at of shards) spawn('shard', at);
+  }
+  function swayOf(enemy) {
+    // Original hulls keep the sway the rest of the sim already assumes.
+    if (enemy.type === 'runner') return { rate: 2, amp: 16 };
+    if (enemy.type === 'boss') return enemy.role === 'warden' ? { rate: .55, amp: 28 } : { rate: .8, amp: 45 };
+    if (enemy.type === 'tank') return { rate: .8, amp: 16 };
+    if (enemy.type === 'lancer') return { rate: 1.1, amp: 8 };
+    if (enemy.type === 'splitter') return { rate: 1.3, amp: 22 };
+    if (enemy.type === 'shard') return { rate: 3.2, amp: 12 };
+    return { rate: .8, amp: 16 };
+  }
+  function fireHostile(x, y, angle, speed, damage) {
+    state.bullets.push({ x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+      enemy: true, radius: 6, color: '#ffd36a', life: 6, damage });
+  }
+  function updateBoss(enemy, pilot, dt) {
+    if (enemy.y <= 0) return;
+    const ratio = enemy.hp / Math.max(1, enemy.maxHp);
+    const phase = ratio > .66 ? 1 : ratio > .33 ? 2 : 3;
+    if (phase !== enemy.phase) {
+      enemy.phase = phase;
+      announce(enemy.role === 'warden' ? 'WARDEN PHASE ' + phase : 'CARRIER PHASE ' + phase);
+      message(enemy.role === 'warden'
+        ? 'The warden dropped to phase ' + phase + '.'
+        : 'The carrier dropped to phase ' + phase + '.');
+    }
+    if (enemy.role === 'warden') {
+      if (enemy.strike) {
+        enemy.strike.life -= dt;
+        enemy.telegraph = Math.max(0, enemy.strike.life);
+        if (enemy.strike.life <= 0) {
+          if (distance(pilot, enemy.strike) < WARDEN_STRIKE_RADIUS + 13 && pilot.hitTimer <= 0) {
+            pilot.hitTimer = .7; damageBase(8); burst(enemy.strike.x, enemy.strike.y, '#ffd36a', 16);
+            if (state.phase === 'combat') integrityHitNote('A warden strike cost 8 integrity.');
+          } else {
+            burst(enemy.strike.x, enemy.strike.y, '#ff8f5a', 10);
+            if (state.phase === 'combat') message('The warden strike missed.');
+          }
+          enemy.strike = null; enemy.attackClock = phase === 1 ? 2.4 : phase === 2 ? 1.9 : 1.5;
+        }
+        return;
+      }
+      enemy.attackClock -= dt;
+      enemy.telegraph = enemy.attackClock < .7 ? .7 - enemy.attackClock : 0;
+      if (enemy.attackClock <= 0) enemy.strike = { x: pilot.x, y: pilot.y, life: .75 };
+      return;
+    }
+    // Escorts are the carrier's phase-2 call, so a packed field still lets them in.
+    if (phase >= 2 && !enemy.summoned) {
+      enemy.summoned = true;
+      spawn('drone', { x: clamp(enemy.x - 36, 40, W - 40), y: enemy.y + 28 });
+      spawn('drone', { x: clamp(enemy.x + 36, 40, W - 40), y: enemy.y + 28 });
+      message('The carrier called two escorts.');
+    }
+    enemy.attackClock -= dt;
+    const windup = phase === 3 ? .7 : .45;
+    enemy.telegraph = enemy.attackClock < windup ? windup - enemy.attackClock : 0;
+    if (enemy.attackClock > 0) return;
+    const angle = Math.atan2(pilot.y - enemy.y, pilot.x - enemy.x);
+    const spreads = phase === 1 ? [-.24, 0, .24] : phase === 2 ? [-.36, -.18, 0, .18, .36] : [-.48, -.32, -.16, 0, .16, .32, .48];
+    const speed = phase === 3 ? 175 : 145;
+    for (const spread of spreads) fireHostile(enemy.x, enemy.y + 25, angle + spread, speed, phase === 3 ? 5 : 4);
+    enemy.attackClock = phase === 1 ? 2.3 : phase === 2 ? 1.7 : 1.35;
   }
   function aimTarget() {
     return state.enemies.reduce((nearest, enemy) => enemy.hp > 0 && enemy.y >= 0 && enemy.y < 623 &&
       (!nearest || distance(state.pilot, enemy) < distance(state.pilot, nearest)) ? enemy : nearest, null);
   }
-  const BASE_LINE = 623;
+  const BASE_LINE = 623, LEAK_WARN_Y = 560;
+  function leakingSoon(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.y >= LEAK_WARN_Y && enemy.y < BASE_LINE);
+  }
+  function enteringSoon(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.y < 0);
+  }
+  function breachingNow(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.breach === true);
+  }
+  function divingNow(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.diving === true);
+  }
+  function splittingSoon(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.type === 'splitter' && enemy.hp <= enemy.maxHp * .45);
+  }
+  function escortedNow(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.type === 'boss' && enemy.role !== 'warden' && enemy.summoned === true);
+  }
+  function wardenNow(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.type === 'boss' && enemy.role === 'warden');
+  }
+  function lateSiegeNow(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.type === 'boss' && enemy.phase >= 3);
+  }
+  function eliteNow(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.elite);
+  }
+  function guardedNow() {
+    return !!(state && state.pilot && state.pilot.hitTimer > 0);
+  }
+  function chargedNow(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.charge > 0);
+  }
+  function pullingNow(enemy) {
+    return chargedNow(enemy) && (rank('gravity') > 0 || rank('singularity') > 0);
+  }
+  function chargeFading(enemy) {
+    return chargedNow(enemy) && enemy.chargeTimer > 0 && enemy.chargeTimer < .8;
+  }
+  function chargeCappedNow(enemy) {
+    return chargedNow(enemy) && enemy.charge >= GRAVITY_MAX;
+  }
+  function chilledNow(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.chill > 0 && !enemy.frozen);
+  }
+  function meltdownVentNow(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.rad > 0 && rank('meltdown') > 0);
+  }
+  function radCappedNow(enemy) {
+    return !!(enemy && enemy.hp > 0 && (enemy.rad || 0) >= RAD_MAX_STACKS);
+  }
   function advanceSpeed(enemy) {
     return enemy.speed * chillSpeedFactor(enemy);
   }
@@ -605,6 +1375,9 @@
   }
   // Area weapons ignore aim; the reticle and facing only move for aimed weapons.
   const weaponAims = id => !['orbit', 'twin'].includes(id);
+  function arcCorridorNow() {
+    return state.phase === 'combat' && activeWeaponId() === 'arc' && !!weaponTarget();
+  }
   function blasterTarget() { return weaponTarget(); }
   const ORBIT_ROCK_RADIUS = 11;
   // Per-enemy contact cooldown: a rock resting on a body cannot tick every frame.
@@ -626,6 +1399,10 @@
   // area coverage; it is also the evolution gate, and now the card does something.
   const orbitSplashRadius = () => rank('blast') ? 30 + rank('blast') * 14 : 0;
   const orbitSplashDamage = () => orbitDamage() * .45;
+  function orbitSplashNow() {
+    const id = state.weaponId ? activeWeaponId() : null;
+    return state.phase === 'combat' && orbitSplashRadius() > 0 && (id === 'orbit' || id === 'twin');
+  }
   const ORBIT_ELLIPSE_X = 1.16, ORBIT_ELLIPSE_Y = .84;
   function orbitRockSpecs() {
     if (rank('twin') > 0) {
@@ -660,6 +1437,11 @@
   // instead of inflating each round. Slow potency is per-enemy, from cryoSlowPerStack.
   const cryoStacksPerHit = () => 2;
   const cryoBurstRadius = () => 56 + weaponRank('cryo') * 8;
+  const cryoSplashRadius = () => cryoBurstRadius() + (rank('blast') ? 20 + rank('blast') * 10 : 0);
+  function cryoBurstNow() {
+    const id = state.weaponId ? activeWeaponId() : null;
+    return state.phase === 'combat' && (id === 'cryo' || id === 'absolute') && !!weaponTarget();
+  }
   const mineRank = () => clamp(weaponRank('mines'), 1, MINE_RANKS.length);
   const mineStats = () => MINE_RANKS[mineRank() - 1];
   const mineDamage = () => mineStats().damage;
@@ -702,7 +1484,7 @@
     return Math.max(0, (enemy.cryoFreezeStacks || 0) + cryoShatterGap(enemy) - (enemy.cryoStacks || 0));
   }
   // Radiation has no expiry, so the cap keeps a single target from absorbing infinite damage.
-  const RAD_MAX_STACKS = 40;
+  const RAD_MAX_STACKS = 40, MELTDOWN_SPREAD = 100;
   // Sentinel time-to-die for an enemy that carries no radiation yet. Large but finite so it
   // compares cleanly against real estimates and never wins a tie-break by being NaN.
   const RISK_CAP = 999;
@@ -768,16 +1550,21 @@
     enemy.frozen = false; enemy.chill = 0; enemy.cryoStacks = 0; enemy.cryoFreezeStacks = 0;
     burst(enemy.x, enemy.y, '#a6ceff', 20); sfx('shatter', 880, .08, 'triangle', .02);
     state.score += 30;
+    if (state.phase === 'combat') message('A frozen hull shattered.');
     return lethal;
   }
   // A frost field is a timed world entity, like a collapse well: effects decay in a
   // draw-only loop and cannot chill anything. It lives in state.zeros so a restart
   // clears it with the rest of the run.
   function openZero(x, y) {
-    if (state.zeros.length >= ZERO_CAP) return;
+    if (state.zeros.length >= ZERO_CAP) {
+      if (state.phase === 'combat') message('The frost field cap is full. That crawl planted no new field.');
+      return;
+    }
     state.zeros.push({ x, y, radius: ZERO_RADIUS, life: ZERO_LIFE, maxLife: ZERO_LIFE, clock: ZERO_PULSE });
     state.effects.push({ x, y, radius: ZERO_RADIUS, life: .4, cryo: true });
     sfx('zero', 220, .14, 'sine', .01);
+    if (state.phase === 'combat') message('A frost field opened.');
   }
   // Stacks only. hit(0) is the execute check, and only a crawler can be ready for it,
   // so a warm body inside the field gains slow and nothing else.
@@ -811,6 +1598,7 @@
       state.effects.push({ x: zero.x, y: zero.y, radius: zero.radius, life: .4, cryo: true });
       burst(zero.x, zero.y, '#e6faff', 18);
       sfx('shatter', 520, .12, 'triangle', .016);
+      if (state.phase === 'combat') message('A frost field burst.');
       chillInZero(zero, ZERO_BURST_STACKS);
     }
   }
@@ -838,6 +1626,14 @@
   // crush when a charged enemy overlaps another. A lone charged enemy is harmless.
   const gravityImpact = () => weaponDamage() * 1.4;
   const gravityCrush = () => weaponDamage() * .9;
+  const gravitySplashRadius = () => {
+    const rankNow = Math.min(weaponRank('gravity'), 3);
+    return 34 + rankNow * 8 + (rank('blast') ? 28 + rank('blast') * 12 : 0);
+  };
+  function gravityBurstNow() {
+    const id = state.weaponId ? activeWeaponId() : null;
+    return state.phase === 'combat' && (id === 'gravity' || id === 'singularity') && !!weaponTarget();
+  }
   // Singularity's evolution bonuses scale the pull; the constants live at the top of the IIFE
   // because the evolution registry above needs them too.
   const gravityPullForce = () => GRAVITY_PULL * (rank('singularity') > 0 ? SINGULARITY_PULL : 1);
@@ -852,6 +1648,7 @@
       maxLife: SINGULARITY_WELL_LIFE, swallowed: new Set() });
     state.effects.push({ x, y, radius: SINGULARITY_WELL_RADIUS, life: .4, well: true });
     sfx('ui', 120, .2, 'sine', .02);
+    if (state.phase === 'combat') message('A collapse well opened.');
   }
   // While the well is alive it hauls every live body in on the sqrt falloff, harder and
   // wider than the ordinary magnet, and saturates the bodies it reaches so the crush loop
@@ -887,6 +1684,7 @@
       state.effects.push({ x: well.x, y: well.y, radius: well.radius, life: .4, well: true });
       burst(well.x, well.y, '#c3a9ff', 24);
       sfx('ui', 90, .25, 'sawtooth', .03);
+      if (state.phase === 'combat') message('The collapse well imploded.');
       // One radius pass, falling off with distance and scaled by the volume it swallowed,
       // so a full pile is cleared rather than nudged.
       const crush = SINGULARITY_WELL_DAMAGE * (1 + well.swallowed.size / SINGULARITY_WELL_CROWD);
@@ -1030,27 +1828,33 @@
     tone(sub ? 150 : 72, sub ? .09 : .2, sub ? 'square' : 'sawtooth', sub ? .005 : .009);
     noiseBurst(sub ? .07 : .16, sub ? .003 : .005, sub ? 1800 : 640);
   }
+  const volatileSplashRadius = () => rank('blast') ? 28 + rank('blast') * 12 : 0;
+  function volatileBurstNow() {
+    const id = state.weaponId ? activeWeaponId() : null;
+    return state.phase === 'combat' && volatileSplashRadius() > 0 && !!weaponTarget()
+      && (id === 'blaster' || id === 'rad' || id === 'meltdown');
+  }
   function fireVolley(target, parallel) {
     fireRounds(target, { weaponId: 'blaster', parallel, damage: weaponDamage(),
-      splash: rank('blast') ? 28 + rank('blast') * 12 : 0,
+      splash: volatileSplashRadius(),
       pierce: rank('pierce'), color: '#9cfff1', radius: rank('blast') ? 4 : 3 });
   }
   function fireCryoVolley(target, parallel) {
     fireRounds(target, { weaponId: 'cryo', parallel, color: '#a6d4ff', radius: 4,
       stacks: cryoStacksPerHit(),
-      splash: cryoBurstRadius() + (rank('blast') ? 20 + rank('blast') * 10 : 0),
+      splash: cryoSplashRadius(),
       splashColor: '#a6d4ff', pierce: rank('pierce') });
   }
   function fireGravityVolley(target, parallel) {
     const rankNow = Math.min(weaponRank('gravity'), 3);
     fireRounds(target, { weaponId: 'gravity', parallel, charges: 1 + rankNow, color: '#c3a9ff',
       radius: 4, pierce: rank('pierce'),
-      splash: 34 + rankNow * 8 + (rank('blast') ? 28 + rank('blast') * 12 : 0) });
+      splash: gravitySplashRadius() });
   }
   function fireRadVolley(target, parallel) {
     fireRounds(target, { weaponId: 'rad', parallel, stacks: 2 + Math.min(weaponRank('rad'), 3), color: '#a9e08a',
       radius: 4, pierce: rank('pierce'),
-      splash: rank('blast') ? 28 + rank('blast') * 12 : 0 });
+      splash: volatileSplashRadius() });
   }
   function weaponVolley(id, target, parallel) {
     const base = patternBase(id);
@@ -1075,12 +1879,26 @@
   // kill credit. Phase adds a proximity fuse, Volatile adds blast and a burn patch, Cluster
   // scatters one generation of sub-charges through the same drop path.
   const mineCap = () => mineRank() >= weapons.mines.max ? MINE_CAP_MAXED : MINE_CAP;
+  function oldestChargeNow(mine) {
+    return !!(mine && state.mines.length >= mineCap() && state.mines[0] === mine);
+  }
   const mineFuse = () => rank('pierce') > 0 ? MINE_FUSE_BASE + rank('pierce') * MINE_FUSE_PER_RANK : 0;
+  function fuseNow(mine) {
+    const rolling = !!(mine && Math.hypot(mine.vx || 0, mine.vy || 0) > 1e-6);
+    return !!(mine && mineFuse() > 0 && !rolling && mine.arm <= 0);
+  }
+  function armedBlastNow(mine) {
+    const rolling = !!(mine && Math.hypot(mine.vx || 0, mine.vy || 0) > 1e-6);
+    return !!(mine && !rolling && mine.arm <= 0);
+  }
   // Sub-charges carry their radius baked from the parent's resolved blast, so Volatile is
   // applied exactly once (at the parent) instead of being added again per sub.
   const mineBlastRadius = mine => mine.radius + (mine.sub || rank('blast') <= 0 ? 0 : MINE_VOLATILE_RADIUS * rank('blast'));
   function dropMine(mine) {
-    if (state.mines.length >= mineCap()) detonateMine(state.mines[0]);
+    if (state.mines.length >= mineCap()) {
+      detonateMine(state.mines[0]);
+      if (!mine.sub) message('The oldest charge detonated to stay under the cap.');
+    }
     state.mines.push(mine);
   }
   function detonateMine(mine) {
@@ -1155,14 +1973,27 @@
   function killEnemy(enemy) {
     // Meltdown: a dying host vents half its radiation onto nearby enemies.
     if (rank('meltdown') > 0 && enemy.rad > 0) {
+      let vented = false;
       for (const other of state.enemies) {
-        if (other !== enemy && other.hp > 0 && distance(other, enemy) < 100 + other.radius) applyRad(other, Math.ceil(enemy.rad / 2));
+        if (other !== enemy && other.hp > 0 && distance(other, enemy) < MELTDOWN_SPREAD + other.radius) {
+          applyRad(other, Math.ceil(enemy.rad / 2));
+          vented = true;
+        }
       }
+      if (vented) state.effects.push({ x: enemy.x, y: enemy.y, radius: MELTDOWN_SPREAD, life: .4, meltdown: true });
     }
     state.score += enemy.xp * 20; state.kills++; gainXP(enemy.xp);
     burst(enemy.x, enemy.y, enemy.color, enemy.type === 'boss' ? 50 : 12);
     state.effects.push({ x: enemy.x, y: enemy.y, life: .8, xp: enemy.xp });
-    sfx('kill', SFX_KILL_PITCH[enemy.type] || 150, .06, 'triangle', .025); updateUI();
+    if (enemy.type === 'splitter') {
+      state.pendingShards.push({ x: clamp(enemy.x - 16, 24, W - 24), y: enemy.y }, { x: clamp(enemy.x + 16, 24, W - 24), y: enemy.y });
+      if (state.phase === 'combat') message('A splitter shed two shards.');
+    }
+    if (motionOn()) {
+      state.hitStop = Math.max(state.hitStop, enemy.type === 'boss' ? HIT_STOP_BOSS : HIT_STOP_KILL);
+      state.shake = Math.max(state.shake, enemy.type === 'boss' ? SHAKE_BOSS : SHAKE_KILL);
+    }
+    sfx('kill', SFX_KILL_PITCH[enemy.role] || SFX_KILL_PITCH[enemy.type] || 150, .06, 'triangle', .025); updateUI();
   }
   function hit(enemy, damage) {
     if (enemy.hp <= 0) return;
@@ -1177,25 +2008,195 @@
     enemy.hp -= damage;
     if (enemy.hp <= 0) killEnemy(enemy);
   }
+  function noteIntegrity(options = {}) {
+    if (state.phase !== 'combat' && state.phase !== 'upgrade') return;
+    if (state.health > 30) { state.integrityWarned = false; return; }
+    if (state.health <= 0 || state.integrityWarned) return;
+    state.integrityWarned = true;
+    if (options.announce !== false) announce('INTEGRITY LOW');
+    message('Base integrity is low. Stop leaks and keep the outpost alive.');
+  }
   function damageBase(amount) {
     state.health = Math.max(0, state.health - amount);
+    if (motionOn()) state.shake = Math.max(state.shake, SHAKE_HIT);
     burst(240, 636, '#ff687e', 15); sfx('hit', 70, .16, 'sawtooth', .04); updateUI();
+    noteIntegrity();
+    if (state.health <= 0 && state.secondWind) {
+      state.secondWind = false;
+      state.health = SECOND_WIND_HEALTH;
+      announce('SECOND WIND');
+      message('Second wind held the outpost at ' + SECOND_WIND_HEALTH + ' integrity.');
+      updateUI();
+      noteIntegrity({ announce: false });
+      return;
+    }
     if (state.health <= 0) finish();
   }
   function saveBest() {
     best = Math.max(best, state.score);
     try { localStorage.setItem('skyhold-survivor-best', String(best)); } catch { /* Play without persistence. */ }
   }
+  function recordRun() {
+    if (!state || state.logged || !state.weaponId) return;
+    state.logged = true;
+    const evolved = EVOLUTION_IDS.some(id => rank(id) > 0);
+    const entry = {
+      seed: formatSeed(state.seed || runSeed),
+      mode: state.mode || runMode,
+      day: state.day || '',
+      weapon: state.weaponId,
+      score: state.score,
+      threat: state.threat,
+      level: state.level,
+      kills: state.kills,
+      time: Math.floor(state.runTime),
+      evolved
+    };
+    history = [entry, ...history].slice(0, HISTORY_LIMIT);
+    writeJson(HISTORY_KEY, history);
+    records.runs += 1;
+    const weaponId = state.weaponId;
+    if (weaponId) {
+      const current = weaponRecord(weaponId);
+      records.weapons[weaponId] = {
+        best: Math.max(current.best, state.score),
+        threat: Math.max(current.threat, state.threat),
+        evolved: current.evolved || evolved
+      };
+    }
+    if (entry.mode === 'daily') {
+      const day = entry.day || todayStamp();
+      const previous = records.daily.day === day ? records.daily.best : 0;
+      records.daily = { day, best: Math.max(previous, state.score) };
+    }
+    writeJson(RECORDS_KEY, records);
+    lastSalvage = salvageFor(entry);
+    hangar.salvage += lastSalvage;
+    saveHangar();
+    renderHistory();
+    renderHangar();
+  }
+  function renderHistory() {
+    const list = $('history');
+    if (!list) return;
+    list.replaceChildren();
+    if (!history.length) {
+      const empty = document.createElement('p'); empty.className = 'empty-build';
+      empty.textContent = 'No sorties yet. Finish or restart a run to log the seed, weapon, threat, and score.';
+      list.append(empty); return;
+    }
+    for (const [index, entry] of history.entries()) {
+      const row = document.createElement('button');
+      row.type = 'button'; row.className = 'history-item';
+      row.setAttribute('aria-label', 'Replay sortie ' + (index + 1));
+      const title = document.createElement('strong');
+      const weapon = entry.weapon && weapons[entry.weapon] ? weapons[entry.weapon].name : 'Unknown';
+      title.textContent = (entry.mode === 'daily' ? 'Daily · ' : '') + weapon + ' · ' + (entry.score || 0).toLocaleString()
+        + (entry.evolved ? ' · EVOLVED' : '');
+      const detail = document.createElement('span');
+      detail.textContent = 'SEED ' + (entry.seed || '--------') + ' · THREAT ' + (entry.threat || 1)
+        + ' · LV ' + (entry.level || 1) + ' · ' + formatTime(entry.time || 0)
+        + (sameReplay(entry) ? ' · CONFIRM' : '');
+      row.append(title, detail);
+      row.addEventListener('click', () => replayEntry(entry));
+      list.append(row);
+    }
+  }
+  function liveSortie() {
+    return state.phase === 'combat' || state.phase === 'upgrade';
+  }
+  function sameReplay(entry) {
+    return !!(replayArmed && entry && replayArmed.seed === entry.seed && replayArmed.weapon === entry.weapon
+      && replayArmed.mode === entry.mode && (replayArmed.day || '') === (entry.day || ''));
+  }
+  function replayEntry(entry) {
+    if (!entry || !weapons[entry.weapon]) return false;
+    const seed = parseSeed(entry.seed);
+    if (seed == null) return false;
+    if (liveSortie() && !sameReplay(entry)) {
+      replayArmed = entry;
+      replayConfirm = RESTART_CONFIRM;
+      message('Tap that sortie again to abandon this run.');
+      renderHistory();
+      return false;
+    }
+    replayArmed = null; replayConfirm = 0;
+    const sameDayDaily = entry.mode === 'daily' && (!entry.day || entry.day === todayStamp());
+    reset();
+    pendingSeed = seed;
+    pendingMode = sameDayDaily ? 'daily' : 'seeded';
+    if ($('seed-input')) $('seed-input').value = pendingMode === 'daily' ? 'DAILY' : formatSeed(seed);
+    chooseWeapon(entry.weapon);
+    return true;
+  }
+  function replayLast() {
+    if (!lastRun || !lastRun.weapon) return;
+    replayEntry({ seed: formatSeed(lastRun.seed), mode: lastRun.mode, weapon: lastRun.weapon, day: lastRun.day });
+  }
+  function renderHangar() {
+    const panel = $('hangar'), salvageLabel = $('salvage');
+    if (salvageLabel) salvageLabel.textContent = String(hangar.salvage);
+    if (!panel) return;
+    panel.replaceChildren();
+    for (const id of DOCTRINE_IDS) {
+      const data = doctrines[id];
+      const row = document.createElement('div'); row.className = 'hangar-item';
+      const icon = document.createElement('span'); icon.className = 'loadout-icon'; icon.textContent = data.icon;
+      const copy = document.createElement('div'); copy.className = 'hangar-copy';
+      const name = document.createElement('strong'); name.textContent = data.name;
+      const detail = document.createElement('span'); detail.textContent = data.description;
+      copy.append(name, detail);
+      const action = document.createElement('button');
+      action.type = 'button'; action.className = 'quiet';
+      if (!hangar.owned[id]) {
+        action.textContent = data.cost + ' SALVAGE';
+        action.disabled = hangar.salvage < data.cost;
+        action.addEventListener('click', () => buyDoctrine(id));
+      } else {
+        action.textContent = hangar.equipped[id] ? (dailyHangarOff() ? 'Daily off' : 'Equipped') : 'Equip';
+        action.setAttribute('aria-pressed', String(!!hangar.equipped[id]));
+        action.addEventListener('click', () => toggleDoctrine(id));
+      }
+      row.append(icon, copy, action); panel.append(row);
+    }
+  }
+  function buyDoctrine(id) {
+    const data = doctrines[id];
+    if (!data || hangar.owned[id] || hangar.salvage < data.cost) return false;
+    hangar.salvage -= data.cost;
+    hangar.owned[id] = true;
+    hangar.equipped[id] = true;
+    saveHangar(); renderHangar();
+    const live = state.phase === 'combat' || state.phase === 'upgrade';
+    message(data.name + (live ? ' unlocked. It applies on the next sortie.' : ' unlocked and equipped.'));
+    return true;
+  }
+  function toggleDoctrine(id) {
+    if (!doctrines[id] || !hangar.owned[id]) return false;
+    hangar.equipped[id] = !hangar.equipped[id];
+    saveHangar(); renderHangar();
+    if (state.phase === 'combat' || state.phase === 'upgrade') {
+      message('Hangar changes apply on the next sortie.');
+    }
+    return true;
+  }
   function finish() {
     if (state.phase === 'lost') return;
-    state.phase = 'lost'; paused = false; keys.clear(); pointer = null; closeUpgrade();
+    state.phase = 'lost'; paused = false; keys.clear(); pointer = null; restartArmed = false; restartConfirm = 0;
+    replayArmed = null; replayConfirm = 0; closeUpgrade();
     for (const weapon of state.weapons) weapon.pendingBursts = [];
     sfx('ui', 220, .5, 'triangle', .03);
-    saveBest(); updateUI();
-    message('The base has fallen. Try a new upgrade combination.');
+    saveBest(); recordRun(); updateUI();
+    message('The base has fallen. Replay this seed or try a new field.');
     overlay('SIGNAL LOST', 'One more<br>evolution.',
       'Held for ' + formatTime(state.runTime) + ' at threat ' + state.threat + ' and level ' + state.level + '. ' + state.kills + ' hostiles defeated. Score: ' + state.score + '.',
-      'Play again', 'PERSONAL BEST ' + best.toLocaleString());
+      'Play again', sortieNote() + ' · PERSONAL BEST ' + best.toLocaleString()
+        + ' · SALVAGE +' + lastSalvage);
+    setOverlayMode('lost-field');
+    if ($('overlay-replay')) {
+      $('overlay-replay').hidden = false;
+      $('overlay-replay').textContent = 'Replay this seed';
+    }
   }
   function formatTime(seconds) {
     const total = Math.floor(seconds);
@@ -1227,8 +2228,16 @@
     state.runTime += dt;
     const threat = threatFor(state.runTime);
     if (threat > state.threat) {
-      state.threat = threat; announce('THREAT ' + threat);
-      if (threat % BOSS_EVERY === 0) { spawn('boss'); message('A siege carrier has entered the field. Protect the base.'); }
+      state.threat = threat;
+      if (threat % BOSS_EVERY === 0) {
+        const warden = threat % 8 === 0;
+        spawn(warden ? 'warden' : 'boss');
+        announce(warden ? 'THREAT ' + threat + ' · WARDEN' : 'THREAT ' + threat + ' · CARRIER');
+        message(warden ? 'A warden carrier is locking strike marks on the lane. Keep moving.' : 'A siege carrier has entered the field. Protect the base.');
+      } else {
+        announce('THREAT ' + threat);
+        message('Threat ' + threat + '. Hostiles thicken.');
+      }
       updateUI();
     }
     state.spawnClock -= dt;
@@ -1249,7 +2258,7 @@
       if (weapon.id === 'orbit' || weapon.id === 'twin') weapon.phase = (weapon.phase || 0) + dt * orbitSpin();
       // Area weapons ignore aim; the reticle and facing only move for aimed weapons.
       if (target && weaponAims(weapon.id)) pilot.angle = Math.atan2(target.y - pilot.y, target.x - pilot.x);
-      const autoFireOn = $('auto-fire').checked || keys.has('Space');
+      const autoFireOn = $('auto-fire').checked || keys.has('Space') || manualHold;
       if (autoFireOn) upgradeData(weapon.id).fire(weapon, target);
     }
     // Ground hazards: charges roll, arm, and detonate; Volatile burn patches tick alongside.
@@ -1302,31 +2311,49 @@
       enemy.time += dt;
       enemy.flash = Math.max(0, enemy.flash - dt);
       enemy.orbitClock = Math.max(0, (enemy.orbitClock || 0) - dt);
-      enemy.y += enemy.speed * chillSpeedFactor(enemy) * dt;
+      const pace = enemy.breach === true ? 1.85 : enemy.diving === 'windup' ? .35 : 1;
+      enemy.y += enemy.speed * pace * chillSpeedFactor(enemy) * dt;
       // Collision velocity is written by resolveGravityCollisions; non-gravity runs leave
       // it at zero, so this is a no-op for every other weapon. The x clamp keeps a rebound
       // from pushing a body out of the arena.
       if (enemy.vx) enemy.originX = clamp(enemy.originX + enemy.vx * dt, enemy.radius, W - enemy.radius);
       if (enemy.vy) enemy.y += enemy.vy * dt;
-      enemy.x = enemy.originX + Math.sin(enemy.time * (enemy.type === 'runner' ? 2 : .8)) * (enemy.type === 'boss' ? 45 : 16) + (enemy.driftX || 0);
+      if (enemy.type === 'lancer') {
+        if (!enemy.diving && enemy.y > LANCER_DIVE_Y) { enemy.diving = 'windup'; enemy.telegraph = .42; }
+        if (enemy.diving === 'windup') {
+          enemy.telegraph -= dt;
+          if (enemy.telegraph <= 0) { enemy.diving = true; enemy.telegraph = 0; }
+        } else if (enemy.diving === true) {
+          const dir = Math.sign(pilot.x - enemy.originX) || 0;
+          enemy.originX = clamp(enemy.originX + dir * 110 * chillSpeedFactor(enemy) * dt, enemy.radius, W - enemy.radius);
+        }
+      }
+      if (enemy.type === 'tank' && !enemy.breach && enemy.y > TANK_BREACH_Y) { enemy.breach = 'windup'; enemy.telegraph = .5; }
+      if (enemy.breach === 'windup') {
+        enemy.telegraph -= dt;
+        if (enemy.telegraph <= 0) { enemy.breach = true; enemy.telegraph = 0; }
+      }
+      const sway = swayOf(enemy);
+      const weave = enemy.diving === true ? 0 : Math.sin(enemy.time * sway.rate) * sway.amp;
+      enemy.x = enemy.originX + weave + (enemy.driftX || 0);
       enemy.y += (enemy.driftY || 0) * dt;
       enemy.driftX = (enemy.driftX || 0) * .94;
       enemy.driftY = (enemy.driftY || 0) * .94;
-      if (enemy.type === 'boss' && enemy.y > 0) {
-        enemy.attackClock -= dt;
-        if (enemy.attackClock <= 0) {
-          const angle = Math.atan2(pilot.y - enemy.y, pilot.x - enemy.x);
-          for (const spread of [-.24, 0, .24]) state.bullets.push({ x: enemy.x, y: enemy.y + 25, vx: Math.cos(angle + spread) * 145,
-            vy: Math.sin(angle + spread) * 145, enemy: true, radius: 6, color: '#ff687e', life: 6, damage: 4 });
-          enemy.attackClock = 2.3;
-        }
+      if (enemy.type === 'boss') {
+        updateBoss(enemy, pilot, dt);
+        if (state.phase !== 'combat') return;
       }
       if (distance(enemy, pilot) < enemy.radius + 15 && pilot.hitTimer <= 0) {
         pilot.hitTimer = 1; damageBase(3);
         if (state.phase !== 'combat') return;
+        integrityHitNote('The defender took 3 integrity.');
         hit(enemy, 30); burst(pilot.x, pilot.y, '#65e5dd', 12);
       }
-      if (enemy.hp > 0 && enemy.y > 623) { enemy.hp = 0; damageBase(enemy.damage); if (state.phase !== 'combat') return; }
+      if (enemy.hp > 0 && enemy.y > 623) {
+        enemy.hp = 0; damageBase(enemy.damage);
+        if (state.phase !== 'combat') return;
+        integrityHitNote('A hostile leaked for ' + enemy.damage + ' integrity.');
+      }
     }
     for (const bullet of state.bullets) {
       bullet.x += bullet.vx * dt; bullet.y += bullet.vy * dt; bullet.life -= dt;
@@ -1334,6 +2361,7 @@
         if (distance(bullet, pilot) < bullet.radius + 13 && pilot.hitTimer <= 0) {
           pilot.hitTimer = .6; bullet.life = 0; damageBase(bullet.damage); burst(pilot.x, pilot.y, '#ff687e');
           if (state.phase !== 'combat') return;
+          integrityHitNote('A hostile shot cost ' + bullet.damage + ' integrity.');
         }
         continue;
       }
@@ -1349,11 +2377,46 @@
       }
     }
     state.bullets = state.bullets.filter(b => b.life > 0 && b.y > -60 && b.y < H + 40 && b.x > -30 && b.x < W + 30);
+    flushShards();
     state.enemies = state.enemies.filter(e => e.hp > 0);
     if (state.phase === 'combat') requestUpgrade();
+    renderRunHud();
   }
 
   function roundedRect(x, y, w, h, r, color) { ctx.fillStyle = color; ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); }
+  function drawArcCorridor(x, y, angle, length, halfWidth, alpha) {
+    // Dashed edges mark the beam's hit width without relying on the centre stroke alone.
+    const nx = Math.cos(angle + Math.PI / 2) * halfWidth, ny = Math.sin(angle + Math.PI / 2) * halfWidth;
+    const endX = x + Math.cos(angle) * length, endY = y + Math.sin(angle) * length;
+    ctx.save();
+    ctx.globalAlpha = alpha; ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(x + nx, y + ny); ctx.lineTo(endX + nx, endY + ny); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x - nx, y - ny); ctx.lineTo(endX - nx, endY - ny); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+  function drawArmedBlast(mine) {
+    // Dashed ring marks the armed blast so the charge stays readable after the arming grow.
+    ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([5, 5]);
+    ctx.beginPath(); ctx.arc(mine.x, mine.y, mineBlastRadius(mine), 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  function drawMineFuse(mine) {
+    // A dashed trip ring shows the Phase fuse without relying on hue.
+    ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 4]);
+    ctx.beginPath(); ctx.arc(mine.x, mine.y, mineBlastRadius(mine) + mineFuse(), 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  function drawOldestCharge(mine) {
+    // Ticks mark the charge that will detonate next if the cap overflows, without hue.
+    ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(mine.x - 9, mine.y); ctx.lineTo(mine.x - 5, mine.y);
+    ctx.moveTo(mine.x + 5, mine.y); ctx.lineTo(mine.x + 9, mine.y);
+    ctx.moveTo(mine.x, mine.y - 9); ctx.lineTo(mine.x, mine.y - 5);
+    ctx.moveTo(mine.x, mine.y + 5); ctx.lineTo(mine.x, mine.y + 9);
+    ctx.stroke();
+  }
   function drawEnemy(enemy) {
     ctx.save(); ctx.translate(enemy.x, enemy.y);
     // Status tints are layered so the most dangerous state wins: frozen reads as ice,
@@ -1366,15 +2429,89 @@
       : enemy.color;
     if (enemy.type === 'boss') {
       ctx.beginPath(); ctx.moveTo(0, 38); ctx.lineTo(-43, 11); ctx.lineTo(-36, -23); ctx.lineTo(-17, -34); ctx.lineTo(17, -34); ctx.lineTo(36, -23); ctx.lineTo(43, 11); ctx.closePath(); ctx.fill();
-      roundedRect(-26, -16, 52, 30, 6, '#381f37'); roundedRect(-9, -8, 18, 20, 4, '#ff687e');
+      roundedRect(-26, -16, 52, 30, 6, '#381f37'); roundedRect(-9, -8, 18, 20, 4, enemy.role === 'warden' ? '#ffd36a' : '#ff687e');
       ctx.fillStyle = '#ffba78'; ctx.fillRect(-35, 11, 9, 13); ctx.fillRect(26, 11, 9, 13);
+      // Warden reads as a ringed carrier even when the hull tint is washed out by status.
+      if (enemy.role === 'warden') {
+        ctx.strokeStyle = '#ffd36a'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 4, 0, Math.PI * 2); ctx.stroke();
+      }
+      if (escortedNow(enemy)) {
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+        ctx.strokeRect(-40, 16, 8, 8);
+        ctx.strokeRect(32, 16, 8, 8);
+      }
+      if (lateSiegeNow(enemy)) {
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(-18, -28); ctx.lineTo(-10, -20);
+        ctx.moveTo(18, -28); ctx.lineTo(10, -20);
+        ctx.moveTo(-8, 28); ctx.lineTo(0, 36);
+        ctx.moveTo(8, 28); ctx.lineTo(0, 36);
+        ctx.stroke();
+      }
     } else if (enemy.type === 'tank') {
       ctx.beginPath(); ctx.moveTo(-17, -16); ctx.lineTo(17, -16); ctx.lineTo(22, 7); ctx.lineTo(0, 23); ctx.lineTo(-22, 7); ctx.closePath(); ctx.fill();
       roundedRect(-10, -7, 20, 17, 3, '#292039'); roundedRect(-4, -2, 8, 8, 2, enemy.color);
+      ctx.strokeStyle = '#efe7ff'; ctx.lineWidth = 1.5; ctx.strokeRect(-8, -14, 16, 6);
+      if (breachingNow(enemy)) {
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+        for (let x = -12; x <= 12; x += 8) {
+          ctx.beginPath(); ctx.moveTo(x, 8); ctx.lineTo(x + 5, 16); ctx.stroke();
+        }
+      }
+    } else if (enemy.type === 'lancer') {
+      ctx.beginPath(); ctx.moveTo(0, 16); ctx.lineTo(-11, -12); ctx.lineTo(0, -6); ctx.lineTo(11, -12); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#3a3420'; ctx.fillRect(-2, -4, 4, 14);
+      if (divingNow(enemy)) {
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(-10, 4); ctx.lineTo(-4, 12);
+        ctx.moveTo(10, 4); ctx.lineTo(4, 12);
+        ctx.stroke();
+      }
+    } else if (enemy.type === 'splitter') {
+      ctx.beginPath(); ctx.arc(-5, 0, 11, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(6, 1, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#fff0f8'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(0, -12); ctx.lineTo(0, 12); ctx.stroke();
+      if (splittingSoon(enemy)) {
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(-14, -4); ctx.lineTo(-8, 6);
+        ctx.moveTo(14, -4); ctx.lineTo(8, 6);
+        ctx.stroke();
+      }
+    } else if (enemy.type === 'shard') {
+      ctx.beginPath(); ctx.moveTo(0, 8); ctx.lineTo(-7, -5); ctx.lineTo(7, -5); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(-3, 1); ctx.lineTo(3, 1); ctx.stroke();
     } else {
       const r = enemy.radius;
       ctx.beginPath(); ctx.moveTo(0, r + 4); ctx.lineTo(-r - 5, -r + 3); ctx.lineTo(-5, -r / 2); ctx.lineTo(0, -r); ctx.lineTo(5, -r / 2); ctx.lineTo(r + 5, -r + 3); ctx.closePath(); ctx.fill();
       ctx.fillStyle = '#30253b'; ctx.beginPath(); ctx.moveTo(0, r - 3); ctx.lineTo(-5, -4); ctx.lineTo(5, -4); ctx.closePath(); ctx.fill();
+      if (enemy.type === 'runner') {
+        ctx.strokeStyle = '#fff4e4'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(-8, 2); ctx.lineTo(-3, 8); ctx.moveTo(8, 2); ctx.lineTo(3, 8); ctx.stroke();
+      }
+      if (eliteNow(enemy)) {
+        ctx.strokeStyle = '#ffe08a'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 4, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(-enemy.radius - 8, 0); ctx.lineTo(-enemy.radius - 2, 0);
+        ctx.moveTo(enemy.radius + 2, 0); ctx.lineTo(enemy.radius + 8, 0);
+        ctx.moveTo(0, -enemy.radius - 8); ctx.lineTo(0, -enemy.radius - 2);
+        ctx.moveTo(0, enemy.radius + 2); ctx.lineTo(0, enemy.radius + 8);
+        ctx.stroke();
+      }
+    }
+    // Wind-up marks use a dashed ring and a chevron, so a telegraph is readable without hue.
+    if (enemy.telegraph > 0) {
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 2; ctx.setLineDash([3, 4]);
+      ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 9, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(-6, enemy.radius + 12); ctx.lineTo(0, enemy.radius + 18); ctx.lineTo(6, enemy.radius + 12); ctx.stroke();
     }
     if (enemy.hp < enemy.maxHp || enemy.type === 'boss') {
       const width = enemy.type === 'boss' ? 78 : 30;
@@ -1389,26 +2526,79 @@
       ctx.fillStyle = '#e6faff'; ctx.font = 'bold 9px system-ui'; ctx.textAlign = 'center';
       ctx.fillText(String(cryoStacksRemaining(enemy)), 0, -enemy.radius - 16);
     }
-    // Charged enemies show their pull strength as a violet halo, so the magnet is visible.
-    if (enemy.charge > 0 && !enemy.frozen) {
+    // A chilled hull shows the stacks already on it, so the crawl is readable before the freeze.
+    if (chilledNow(enemy)) {
+      ctx.strokeStyle = '#a6d4ff'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 5, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-enemy.radius - 7, -2); ctx.lineTo(-enemy.radius - 3, 2);
+      ctx.moveTo(enemy.radius + 3, -2); ctx.lineTo(enemy.radius + 7, 2);
+      ctx.stroke();
+      ctx.fillStyle = '#d8f3ff'; ctx.font = 'bold 9px system-ui'; ctx.textAlign = 'center';
+      ctx.fillText(String(enemy.cryoStacks || 0), 0, -enemy.radius - 16);
+    }
+    // Charged enemies show their pull strength as a violet halo plus the charge count.
+    // A fading charge dashes the halo so the magnet's remaining life reads without hue.
+    if (chargedNow(enemy)) {
       ctx.strokeStyle = '#c3a9ff'; ctx.globalAlpha = .35 + (enemy.charge / GRAVITY_MAX) * .45; ctx.lineWidth = 1.5;
+      if (chargeFading(enemy)) ctx.setLineDash([3, 3]);
       ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 6, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
       ctx.globalAlpha = 1;
+      // Frozen hulls already show shatter stacks above the body, so the charge count sits below.
+      ctx.fillStyle = '#c3a9ff'; ctx.font = 'bold 9px system-ui'; ctx.textAlign = 'center';
+      ctx.fillText(String(enemy.charge), 0, enemy.frozen ? enemy.radius + 18 : -enemy.radius - 16);
+      if (chargeCappedNow(enemy)) {
+        // Ticks mark a saturated magnet so further charge is not mistaken for more pull.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(-enemy.radius - 10, 0); ctx.lineTo(-enemy.radius - 4, 0);
+        ctx.moveTo(enemy.radius + 4, 0); ctx.lineTo(enemy.radius + 10, 0);
+        ctx.moveTo(0, -enemy.radius - 10); ctx.lineTo(0, -enemy.radius - 4);
+        ctx.moveTo(0, enemy.radius + 4); ctx.lineTo(0, enemy.radius + 10);
+        ctx.stroke();
+      }
+      // A charged magnet shows its pull range so nearby hulls that will gather stay readable.
+      if (pullingNow(enemy)) {
+        ctx.strokeStyle = '#c3a9ff66'; ctx.lineWidth = 1; ctx.setLineDash([2, 6]);
+        ctx.beginPath(); ctx.arc(0, 0, gravityPullRange(), 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
     }
     // Radiation stacks read as tick marks around the rim plus the stack count, so the ramp
     // is legible: a boss with 30 stacks should look as dangerous to itself as it feels.
-    if (enemy.rad > 0 && !enemy.frozen) {
+    if (enemy.rad > 0) {
       const ratio = Math.min(1, enemy.rad / RAD_MAX_STACKS);
       ctx.strokeStyle = '#a9e08a'; ctx.globalAlpha = .3 + ratio * .6; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio); ctx.stroke();
       ctx.globalAlpha = 1;
       ctx.fillStyle = '#c9f5ab'; ctx.font = 'bold 9px system-ui'; ctx.textAlign = 'center';
-      ctx.fillText(String(enemy.rad), 0, -enemy.radius - 16);
+      ctx.fillText(String(enemy.rad), 0, enemy.frozen ? enemy.radius + 18 : -enemy.radius - 16);
+      if (radCappedNow(enemy)) {
+        // Ticks mark a saturated host so further stacks are not mistaken for more damage.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(-enemy.radius - 10, 0); ctx.lineTo(-enemy.radius - 4, 0);
+        ctx.moveTo(enemy.radius + 4, 0); ctx.lineTo(enemy.radius + 10, 0);
+        ctx.moveTo(0, -enemy.radius - 10); ctx.lineTo(0, -enemy.radius - 4);
+        ctx.moveTo(0, enemy.radius + 4); ctx.lineTo(0, enemy.radius + 10);
+        ctx.stroke();
+      }
+    }
+    // A live Meltdown host shows the vent reach so nearby hulls that will catch radiation stay readable.
+    if (meltdownVentNow(enemy)) {
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]);
+      ctx.beginPath(); ctx.arc(0, 0, MELTDOWN_SPREAD, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
     }
     ctx.restore();
   }
   function draw() {
     ctx.clearRect(0, 0, W, H);
+    ctx.save();
+    if (motionOn() && state.shake > 0) {
+      ctx.translate(Math.sin(elapsed * 62) * state.shake, Math.cos(elapsed * 51) * state.shake * .6);
+    }
     const gradient = ctx.createLinearGradient(0, 0, 0, H); gradient.addColorStop(0, '#17223a'); gradient.addColorStop(1, '#0b1a29');
     ctx.fillStyle = gradient; ctx.fillRect(0, 0, W, H);
     ctx.strokeStyle = '#27375055'; ctx.lineWidth = 1;
@@ -1421,6 +2611,10 @@
     for (const burn of state.burns) {
       ctx.globalAlpha = Math.max(0, Math.min(1, burn.life / MINE_BURN_SECONDS)) * .5;
       ctx.fillStyle = '#ff9a4d'; ctx.beginPath(); ctx.arc(burn.x, burn.y, burn.radius, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.arc(burn.x, burn.y, burn.radius, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
     }
     ctx.globalAlpha = 1;
     // A live collapse well draws as a violet ring spiralling inward, so the swallow is
@@ -1428,7 +2622,16 @@
     for (const well of state.wells) {
       const progress = 1 - well.life / well.maxLife;
       ctx.globalAlpha = .25 + progress * .55;
+      // Fixed rings keep the haul, implosion, and core readable after the spiral tightens.
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 5]);
+      ctx.beginPath(); ctx.arc(well.x, well.y, wellPullRange(), 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
       ctx.strokeStyle = '#c3a9ff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(well.x, well.y, well.radius, 0, Math.PI * 2); ctx.stroke();
+      ctx.lineWidth = 1.5; ctx.setLineDash([2, 4]);
+      ctx.beginPath(); ctx.arc(well.x, well.y, SINGULARITY_WELL_CORE, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.lineWidth = 1;
       ctx.beginPath(); ctx.arc(well.x, well.y, well.radius * (1 - progress * .55), 0, Math.PI * 2); ctx.stroke();
       ctx.lineWidth = 1;
       const turns = 3, arms = 4;
@@ -1481,6 +2684,9 @@
           ctx.moveTo(mine.x, mine.y - 2); ctx.lineTo(mine.x + 2, mine.y);
           ctx.lineTo(mine.x, mine.y + 2); ctx.lineTo(mine.x - 2, mine.y); ctx.closePath(); ctx.fill();
         }
+        if (armedBlastNow(mine)) drawArmedBlast(mine);
+        if (fuseNow(mine)) drawMineFuse(mine);
+        if (oldestChargeNow(mine)) drawOldestCharge(mine);
         continue;
       }
       ctx.strokeStyle = armed ? '#ffcb78' : '#ffcb7866'; ctx.lineWidth = 1.5;
@@ -1491,21 +2697,103 @@
         ctx.strokeStyle = '#ffcb7855';
         ctx.beginPath(); ctx.arc(mine.x, mine.y, mine.radius * (1 - Math.min(1, mine.arm / MINE_ARM)), 0, Math.PI * 2); ctx.stroke();
       }
+      if (armedBlastNow(mine)) drawArmedBlast(mine);
+      if (fuseNow(mine)) drawMineFuse(mine);
+      if (oldestChargeNow(mine)) drawOldestCharge(mine);
     }
-    for (const enemy of state.enemies) drawEnemy(enemy);
+    for (const enemy of state.enemies) {
+      if (enteringSoon(enemy)) {
+        const markX = clamp(enemy.x, 16, W - 16);
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = enemy.type === 'boss' ? 2 : 1.5;
+        ctx.beginPath();
+        ctx.moveTo(markX - 6, 6);
+        ctx.lineTo(markX, 14);
+        ctx.lineTo(markX + 6, 6);
+        ctx.stroke();
+        if (enemy.type === 'boss') {
+          ctx.beginPath(); ctx.moveTo(markX - 10, 4); ctx.lineTo(markX + 10, 4); ctx.stroke();
+          if (wardenNow(enemy)) {
+            ctx.beginPath(); ctx.moveTo(markX, 2); ctx.lineTo(markX, 16); ctx.stroke();
+          }
+        }
+      }
+      if (enemy.strike) {
+        const pulse = 1 - enemy.strike.life / .75;
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
+        ctx.beginPath(); ctx.arc(enemy.strike.x, enemy.strike.y, WARDEN_STRIKE_RADIUS, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath(); ctx.moveTo(enemy.strike.x - 8, enemy.strike.y); ctx.lineTo(enemy.strike.x + 8, enemy.strike.y);
+        ctx.moveTo(enemy.strike.x, enemy.strike.y - 8); ctx.lineTo(enemy.strike.x, enemy.strike.y + 8); ctx.stroke();
+        ctx.globalAlpha = .2 + pulse * .35; ctx.fillStyle = '#ffd36a';
+        ctx.beginPath(); ctx.arc(enemy.strike.x, enemy.strike.y, WARDEN_STRIKE_RADIUS * pulse, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      if (enemy.type === 'boss' && enemy.telegraph > 0 && enemy.role !== 'warden' && enemy.y > 0) {
+        const angle = Math.atan2(state.pilot.y - enemy.y, state.pilot.x - enemy.x);
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 5]);
+        ctx.beginPath(); ctx.moveTo(enemy.x, enemy.y);
+        ctx.lineTo(enemy.x + Math.cos(angle) * 220, enemy.y + Math.sin(angle) * 220); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      drawEnemy(enemy);
+      if (leakingSoon(enemy)) {
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(enemy.x - 5, enemy.y + enemy.radius + 4);
+        ctx.lineTo(enemy.x, enemy.y + enemy.radius + 10);
+        ctx.lineTo(enemy.x + 5, enemy.y + enemy.radius + 4);
+        ctx.stroke();
+      }
+    }
     const target = weaponTarget();
     const aimedId = state.weaponId ? activeWeaponId() : null;
     if (target && state.phase === 'combat' && aimedId && weaponAims(aimedId)) {
       ctx.strokeStyle = '#ffcb7880'; ctx.lineWidth = 1; ctx.setLineDash([4, 6]);
       ctx.beginPath(); ctx.arc(target.x, target.y, target.radius + 8, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
     }
+    if (arcCorridorNow() && target) {
+      const angle = Math.atan2(target.y - state.pilot.y, target.x - state.pilot.x);
+      drawArcCorridor(state.pilot.x, state.pilot.y, angle, ARC_RANGE, ARC_HALF_WIDTH, .55);
+    }
+    if (cryoBurstNow() && target) {
+      // Dashed burst ring shows who a frost volley will chill around the aim target.
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]);
+      ctx.beginPath(); ctx.arc(target.x, target.y, cryoSplashRadius(), 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (gravityBurstNow() && target) {
+      // Dashed charge burst shows who a gravity volley will magnetize around the aim target.
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]);
+      ctx.beginPath(); ctx.arc(target.x, target.y, gravitySplashRadius(), 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (volatileBurstNow() && target) {
+      // Dashed blast ring shows who a Volatile round will catch around the aim target.
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]);
+      ctx.beginPath(); ctx.arc(target.x, target.y, volatileSplashRadius(), 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
     for (const bullet of state.bullets) {
       ctx.fillStyle = bullet.color; ctx.shadowColor = bullet.color; ctx.shadowBlur = 7;
-      ctx.beginPath(); ctx.ellipse(bullet.x, bullet.y, bullet.radius, bullet.enemy ? bullet.radius : 7, Math.atan2(bullet.vy, bullet.vx) + Math.PI / 2, 0, Math.PI * 2); ctx.fill();
+      if (bullet.enemy) {
+        // Hostile fire is a diamond with a light rim, distinct from the defender's long shot.
+        ctx.beginPath();
+        ctx.moveTo(bullet.x, bullet.y - 7); ctx.lineTo(bullet.x + 6, bullet.y);
+        ctx.lineTo(bullet.x, bullet.y + 7); ctx.lineTo(bullet.x - 6, bullet.y); ctx.closePath(); ctx.fill();
+        ctx.shadowBlur = 0; ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.stroke();
+      } else {
+        ctx.beginPath(); ctx.ellipse(bullet.x, bullet.y, bullet.radius, 7, Math.atan2(bullet.vy, bullet.vx) + Math.PI / 2, 0, Math.PI * 2); ctx.fill();
+      }
     }
     ctx.shadowBlur = 0;
     const pilot = state.pilot;
     ctx.save(); ctx.translate(pilot.x, pilot.y); ctx.rotate(pilot.angle + Math.PI / 2);
+    if (guardedNow()) {
+      // Dashed ring marks the invulnerable window so a blink is not the only tell.
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 4]);
+      ctx.beginPath(); ctx.arc(0, 0, 28, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
     if (pilot.hitTimer > 0 && Math.floor(elapsed * 14) % 2) ctx.globalAlpha = .45;
     ctx.fillStyle = '#65e5dd55'; ctx.beginPath(); ctx.moveTo(-6, 14); ctx.lineTo(0, 23 + Math.sin(elapsed * 35) * 4); ctx.lineTo(6, 14); ctx.fill();
     ctx.fillStyle = '#65e5dd'; ctx.beginPath(); ctx.moveTo(0, -24); ctx.lineTo(10, -3); ctx.lineTo(22, 15); ctx.lineTo(7, 12); ctx.lineTo(0, 17); ctx.lineTo(-7, 12); ctx.lineTo(-22, 15); ctx.lineTo(-10, -3); ctx.closePath(); ctx.fill();
@@ -1533,6 +2821,12 @@
         ctx.globalAlpha = 1;
         ctx.strokeStyle = '#b59dff26'; ctx.lineWidth = 1;
         ctx.beginPath(); ctx.arc(rock.x, rock.y, ORBIT_ROCK_RADIUS, 0, Math.PI * 2); ctx.stroke();
+        if (orbitSplashNow()) {
+          // Dashed ring marks the Volatile detonation around each rock.
+          ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]);
+          ctx.beginPath(); ctx.arc(rock.x, rock.y, orbitSplashRadius(), 0, Math.PI * 2); ctx.stroke();
+          ctx.setLineDash([]);
+        }
         // An irregular asteroid, rotated by its orbit angle. Vertices are derived from the
         // index rather than Math.random() so draw never disturbs the seeded RNG stream.
         ctx.save(); ctx.translate(rock.x, rock.y); ctx.rotate(rock.angle * 2 + index);
@@ -1554,27 +2848,44 @@
     for (const effect of state.effects) {
       // The effect union is tagged: the beam carries its own geometry instead of a radius.
       if (effect.beam) {
-        ctx.globalAlpha = Math.max(0, effect.life / .12); ctx.strokeStyle = '#b9fff9'; ctx.lineWidth = 3;
+        ctx.globalAlpha = Math.max(0, effect.life / .12);
+        drawArcCorridor(effect.x, effect.y, effect.angle, effect.length, effect.halfWidth || ARC_HALF_WIDTH, 1);
+        ctx.strokeStyle = '#b9fff9'; ctx.lineWidth = 3;
         ctx.beginPath(); ctx.moveTo(effect.x, effect.y);
         ctx.lineTo(effect.x + Math.cos(effect.angle) * effect.length, effect.y + Math.sin(effect.angle) * effect.length); ctx.stroke();
         continue;
       }
       ctx.globalAlpha = Math.min(1, effect.life * 2);
       if (effect.xp) { ctx.fillStyle = '#ffcb78'; ctx.font = 'bold 11px system-ui'; ctx.fillText('+' + effect.xp + ' XP', effect.x, effect.y - (1 - effect.life / .8) * 28); }
-      else { ctx.strokeStyle = effect.cluster ? '#ff9a4d' : effect.mine ? '#ffcb78' : effect.cryo ? '#a6d4ff' : effect.belt ? '#b59dff' : effect.well ? '#c3a9ff' : '#65e5dd'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(effect.x, effect.y, effect.radius * (1 - effect.life / .4), 0, Math.PI * 2); ctx.stroke(); }
+      else { ctx.strokeStyle = effect.cluster ? '#ff9a4d' : effect.mine ? '#ffcb78' : effect.cryo ? '#a6d4ff' : effect.belt ? '#b59dff' : effect.well ? '#c3a9ff' : effect.meltdown ? '#a9e08a' : '#65e5dd'; ctx.lineWidth = 2; if (effect.meltdown) ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.arc(effect.x, effect.y, effect.radius * (1 - effect.life / .4), 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]); }
     }
     ctx.globalAlpha = 1; ctx.lineWidth = 1;
     roundedRect(32, 622, 416, 46, 6, '#132c39');
     ctx.fillStyle = state.health <= 30 ? '#ff687e90' : '#65e5dd90'; ctx.fillRect(38, 622, 404, 3);
     for (let x = 44; x < 437; x += 24) roundedRect(x, 634, 16, 9, 2, '#65e5dd22');
     ctx.fillStyle = '#9eb9c6'; ctx.font = '8px system-ui'; ctx.fillText('S K Y H O L D   /   L A S T   O U T P O S T', 240, 659);
+    // Low integrity adds hatch marks on the outpost bar so the warning is not colour alone.
+    if (state.health <= 30) {
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+      for (let x = 46; x < 430; x += 18) { ctx.beginPath(); ctx.moveTo(x, 622); ctx.lineTo(x + 8, 628); ctx.stroke(); }
+    }
+    ctx.restore();
   }
 
   function togglePause() {
     if (state.phase !== 'combat') return;
     paused = !paused; keys.clear(); pointer = null;
-    if (paused) overlay('TAKE A BREATHER', 'Holding<br>position.', 'Your battlefield is paused. Resume whenever you are ready.', 'Resume game', 'P TO RESUME');
-    else { $('overlay').hidden = true; canvas.focus({ preventScroll: true }); }
+    manualHold = false;
+    if (paused) {
+      overlay('TAKE A BREATHER', 'Holding<br>position.', 'The field is frozen. Read the telegraphs, then resume when you are ready.', 'Resume game', sortieNote() + ' · P OR ESC TO RESUME');
+      setOverlayMode('paused-field');
+      if ($('overlay-restart')) $('overlay-restart').hidden = false;
+    } else {
+      $('overlay').hidden = true;
+      setOverlayMode('');
+      if ($('overlay-restart')) $('overlay-restart').hidden = true;
+      canvas.focus({ preventScroll: true });
+    }
     updateUI();
   }
   // ---- Audio ------------------------------------------------------------------------------
@@ -1671,7 +2982,10 @@
   function renderAudioUI() {
     const soundButton = $('sound'), slider = $('volume');
     if (soundButton) {
-      soundButton.textContent = soundEnabled ? 'Sound on' : 'Sound off';
+      const label = soundEnabled ? 'Sound on' : 'Sound off';
+      const word = typeof soundButton.querySelector === 'function' ? soundButton.querySelector('.audio-word') : null;
+      if (word) word.textContent = label;
+      else soundButton.textContent = label;
       soundButton.setAttribute('aria-pressed', String(soundEnabled));
     }
     if (slider) slider.value = String(Math.round(volume * 100));
@@ -1687,18 +3001,110 @@
     });
   };
   bindAudioToggles(); renderAudioUI();
-  $('auto-fire').addEventListener('change', () => { autoFire = $('auto-fire').checked; saveSettings(); });
+  if ($('motion')) $('motion').addEventListener('click', () => {
+    motionOverride = !motionOn();
+    if (!motionOn()) { state.hitStop = 0; state.shake = 0; }
+    saveSettings(); renderMotionUI();
+  });
+  renderMotionUI();
+  function renderAutoFireUI() {
+    const on = !!$('auto-fire').checked;
+    const toggle = $('auto-fire-toggle');
+    if (!toggle) return;
+    toggle.setAttribute('aria-pressed', String(on));
+    toggle.textContent = on ? 'Auto-fire on' : 'Auto-fire off';
+    toggle.disabled = state.phase === 'upgrade';
+    const fire = $('manual-fire');
+    if (fire) {
+      const show = !on && (state.phase === 'combat' || state.phase === 'upgrade');
+      fire.hidden = !show;
+      fire.disabled = state.phase !== 'combat' || paused;
+      fire.setAttribute('aria-pressed', String(manualHold));
+    }
+  }
+  function setManualHold(on) {
+    manualHold = !!on && !$('auto-fire').checked && state.phase === 'combat' && !paused;
+    renderAutoFireUI();
+  }
+  function setAutoFire(on) {
+    autoFire = !!on;
+    if (autoFire) manualHold = false;
+    $('auto-fire').checked = autoFire;
+    saveSettings();
+    renderAutoFireUI();
+  }
+  function tickRestartConfirm(dt) {
+    if (replayArmed) {
+      replayConfirm = Math.max(0, replayConfirm - dt);
+      if (replayConfirm <= 0) {
+        replayArmed = null;
+        renderHistory();
+      }
+    }
+    if (!restartArmed) return;
+    restartConfirm = Math.max(0, restartConfirm - dt);
+    if (restartConfirm > 0) return;
+    restartArmed = false;
+    renderRestartUI();
+  }
+  function renderRestartUI() {
+    const label = restartArmed ? 'Confirm restart' : 'Restart run ↻';
+    for (const id of ['restart', 'restart-battle', 'overlay-restart', 'upgrade-restart']) {
+      if ($(id)) $(id).textContent = label;
+    }
+  }
+  function requestRestart() {
+    const live = state.phase === 'combat' || state.phase === 'upgrade';
+    if (live && !restartArmed) {
+      restartArmed = true;
+      restartConfirm = RESTART_CONFIRM;
+      renderRestartUI();
+      message('Tap restart again to abandon this sortie.');
+      return false;
+    }
+    reset();
+    return true;
+  }
+  $('auto-fire').addEventListener('change', () => { autoFire = $('auto-fire').checked; saveSettings(); renderAutoFireUI(); });
+  if ($('auto-fire-toggle')) $('auto-fire-toggle').addEventListener('click', () => setAutoFire(!$('auto-fire').checked));
+  if ($('manual-fire')) {
+    const fire = $('manual-fire');
+    fire.addEventListener('pointerdown', event => {
+      event.preventDefault();
+      if (typeof fire.setPointerCapture === 'function' && event.pointerId != null) fire.setPointerCapture(event.pointerId);
+      setManualHold(true);
+    });
+    fire.addEventListener('pointerup', event => { event.preventDefault(); setManualHold(false); });
+    fire.addEventListener('pointercancel', () => setManualHold(false));
+  }
   $('overlay-action').addEventListener('click', () => {
     if (paused) togglePause();
     else if (state.phase === 'lost') reset();
     else beginRun();
   });
-  $('pause').addEventListener('click', togglePause); $('restart').addEventListener('click', reset);
+  if ($('overlay-replay')) $('overlay-replay').addEventListener('click', replayLast);
+  if ($('upgrade-reroll')) $('upgrade-reroll').addEventListener('click', rerollChoices);
+  if ($('daily-run')) $('daily-run').addEventListener('click', armDaily);
+  if ($('seed-input')) $('seed-input').addEventListener('input', () => {
+    pendingSeed = null; pendingMode = 'free'; renderSeedPanel(); writeShareUrl(); renderHangar();
+  });
+  if ($('copy-seed')) $('copy-seed').addEventListener('click', copyCurrentSeed);
+  $('pause').addEventListener('click', togglePause);
+  $('restart').addEventListener('click', requestRestart);
+  if ($('restart-battle')) $('restart-battle').addEventListener('click', requestRestart);
+  if ($('overlay-restart')) $('overlay-restart').addEventListener('click', requestRestart);
+  if ($('upgrade-restart')) $('upgrade-restart').addEventListener('click', requestRestart);
   const gameKeys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'KeyP', 'Escape'];
-  window.addEventListener('keydown', event => {
+  function onGameKeyDown(event) {
+    if (event.code === 'KeyC' && !event.repeat && !typingInField(event.target) && seedToCopy()) {
+      event.preventDefault();
+      copyCurrentSeed();
+      return;
+    }
     if (state.phase === 'upgrade') {
       const index = ['Digit1', 'Digit2', 'Digit3'].indexOf(event.code);
       if (index >= 0) { event.preventDefault(); if (!event.repeat) chooseUpgrade(state.choices[index]); }
+      if (event.code === 'KeyR' && !event.repeat) { event.preventDefault(); rerollChoices(); }
       if (event.code === 'Tab') {
         const cards = Array.from($('upgrade-choices').children), current = cards.indexOf(document.activeElement);
         event.preventDefault(); cards[(current + (event.shiftKey ? -1 : 1) + cards.length) % cards.length]?.focus();
@@ -1706,18 +3112,35 @@
       if (gameKeys.includes(event.code) && !(event.code === 'Space' && event.target.closest('.upgrade-card'))) event.preventDefault();
       return;
     }
+    if (state.phase === 'ready') {
+      if (typingInField(event.target)) return;
+      if (event.code === 'Tab') {
+        const cards = Array.from($('class-picker').children);
+        if (!cards.length) return;
+        const current = cards.indexOf(document.activeElement);
+        event.preventDefault();
+        cards[(current + (event.shiftKey ? -1 : 1) + cards.length) % cards.length]?.focus();
+        return;
+      }
+      const slot = weaponSlotFromCode(event.code);
+      if (slot < 0) return;
+      event.preventDefault();
+      if (!event.repeat) chooseWeapon(WEAPON_IDS[slot]);
+      return;
+    }
     if (!gameKeys.includes(event.code) || state.phase !== 'combat') return;
-    if (event.target.closest('button, input, a') && !['KeyP', 'Escape'].includes(event.code)) return;
+    if (event.target && typeof event.target.closest === 'function' && event.target.closest('button, input, a') && !['KeyP', 'Escape'].includes(event.code)) return;
     event.preventDefault();
     if (event.code === 'KeyP' || event.code === 'Escape') { if (!event.repeat) togglePause(); }
     else keys.add(event.code);
-  });
+  }
+  window.addEventListener('keydown', onGameKeyDown);
   window.addEventListener('keyup', event => keys.delete(event.code));
   // Losing focus must not pause the run. Only held inputs are released so the defender
   // does not keep drifting on a key that was never lifted. The simulation keeps running:
   // browsers already throttle requestAnimationFrame in a hidden tab, and the frame loop
   // clamps dt, so time away costs you without silently freezing the fight.
-  const releaseInputs = () => { keys.clear(); pointer = null; };
+  const releaseInputs = () => { keys.clear(); pointer = null; manualHold = false; renderAutoFireUI(); };
   window.addEventListener('blur', releaseInputs);
   // Hiding the tab releases held inputs. Coming back resumes the audio context so effects
   // can play again after the browser suspended it.
@@ -1749,8 +3172,25 @@
   }
   function frame(now) {
     const dt = Math.min(.033, Math.max(0, (now - (last || now)) / 1000)); last = now;
+    tickRestartConfirm(dt);
     if (!paused && state.phase !== 'upgrade') elapsed += dt;
-    update(dt); draw(); requestAnimationFrame(frame);
+    const feel = motionOn();
+    if (feel && state.hitStop > 0 && state.phase === 'combat' && !paused) {
+      state.hitStop = Math.max(0, state.hitStop - dt);
+    } else {
+      if (!feel) state.hitStop = 0;
+      update(dt);
+    }
+    if (feel) state.shake = Math.max(0, (state.shake || 0) - dt * 22);
+    else state.shake = 0;
+    draw(); requestAnimationFrame(frame);
+  }
+  function renderMotionUI() {
+    const button = $('motion');
+    if (!button) return;
+    const on = motionOn();
+    button.setAttribute('aria-pressed', String(on));
+    button.textContent = on ? 'Motion on' : 'Motion off';
   }
   resizeCanvas(); window.addEventListener('resize', resizeCanvas);
   reset(); requestAnimationFrame(frame);

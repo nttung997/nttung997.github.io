@@ -2,7 +2,7 @@
 
 ## Skyhold Game
 
-Play the vertical survival shooter at [`game/`](game/). Move your defender while it automatically aims and fires, earn XP from kills, and choose upgrades on each level up. Hostiles never stop coming, and threat keeps rising, so survive as long as you can. See [game/README.md](game/README.md) for controls and development notes.
+Play the vertical survival shooter at [`game/`](game/). Move your defender while it automatically aims and fires, earn XP from kills, and choose upgrades on each level up. Hostiles never stop coming, specialist hulls join as threat rises, and siege carriers change behaviour as they take damage. Each run has a seed, the daily run shares one UTC field, and salvage unlocks optional hangar doctrines. See [game/README.md](game/README.md) for controls and development notes.
 
 ## Hex Decoder
 

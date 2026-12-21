@@ -1,5 +1,5 @@
 // Offline support for the Skyhold game. Static assets only; nothing dynamic.
-const CACHE = 'skyhold-v2';
+const CACHE = 'skyhold-v57';
 const ASSETS = ['./', './index.html', './game.js', './style.css', './manifest.webmanifest', './icon.svg', './icon-maskable.svg'];
 
 self.addEventListener('install', event => {
@@ -20,7 +20,7 @@ self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   const isDocument = event.request.mode === 'navigate';
-  const isCode = isDocument || /\.(?:js|webmanifest)$/.test(url.pathname);
+  const isCode = isDocument || /\.(?:js|css|webmanifest)$/.test(url.pathname);
   if (!isCode) {
     event.respondWith(caches.match(event.request).then(cached => cached || fetchAndCache(event.request)));
     return;

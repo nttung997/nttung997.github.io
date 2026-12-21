@@ -75,8 +75,14 @@ function createGame(initialSeed = 19, options = {}) {
   }
   function makeElement() {
     const context = makeContext();
+    const classes = new Set();
     return { checked: false, hidden: false, disabled: false, style: {}, dataset: {}, listeners: {}, children: [],
-      classList: { add() {}, remove() {}, toggle() {} },
+      classList: {
+        add(...names) { names.forEach(name => classes.add(name)); },
+        remove(...names) { names.forEach(name => classes.delete(name)); },
+        toggle(name) { if (classes.has(name)) classes.delete(name); else classes.add(name); },
+        contains(name) { return classes.has(name); }
+      },
       addEventListener(name, handler) { this.listeners[name] = handler; }, setAttribute() {}, focus() {},
       append(...nodes) { this.children.push(...nodes); }, replaceChildren(...nodes) { this.children = nodes; },
       getContext() { return context; },
@@ -98,7 +104,13 @@ function createGame(initialSeed = 19, options = {}) {
   };
   const windowStub = { addEventListener() {}, devicePixelRatio: 1 };
   if (options.audio) windowStub.AudioContext = makeAudioClass(audioLog);
-  const sandbox = { Math: math, document: documentStub, window: windowStub,
+  const locationStub = { search: options.search || '', pathname: '/game/' };
+  const historyStub = { replaceState(_state, _title, url) {
+    const text = String(url || '');
+    const mark = text.indexOf('?');
+    locationStub.search = mark >= 0 ? text.slice(mark) : '';
+  } };
+  const sandbox = { Math: math, Date, document: documentStub, window: windowStub, location: locationStub, history: historyStub,
     localStorage: { getItem: key => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => storage.set(key, String(value)) },
     setTimeout: () => 0, clearTimeout() {}, requestAnimationFrame() {} };
   // Handed to the injected harness through the sandbox, because that code runs inside the VM
@@ -111,26 +123,33 @@ function createGame(initialSeed = 19, options = {}) {
   vm.runInContext(source.replace(anchor, `
     globalThis.game = { reset, beginRun, update, spawn, hit, damageBase, togglePause,
       aimTarget, firePilot, shotPattern, updateUI, gainXP, requestUpgrade, chooseUpgrade, nextLevelXP, upgrades,
-      applyChill, applyRad, applyGravity, applyBulletHit, damageOverTime, chillSpeedFactor, cryoShatterGap, resolveGravityCollisions,
-      openWell, updateWells, SINGULARITY_WELL_EVERY, SINGULARITY_WELL_LIFE, SINGULARITY_WELL_RADIUS, SINGULARITY_WELL_CORE,
+      applyChill, applyRad, applyGravity, applyBulletHit, damageOverTime, chillSpeedFactor, cryoShatterGap, cryoBurstRadius, cryoSplashRadius, cryoBurstNow, resolveGravityCollisions, MELTDOWN_SPREAD, RAD_MAX_STACKS, GRAVITY_MAX,
+      openWell, updateWells, wellPullRange, SINGULARITY_WELL_EVERY, SINGULARITY_WELL_LIFE, SINGULARITY_WELL_RADIUS, SINGULARITY_WELL_CORE, SINGULARITY_WELL_RANGE,
       openZero, updateZeros, ZERO_RADIUS, ZERO_LIFE, ZERO_PULSE, ZERO_PULSE_STACKS, ZERO_BURST_STACKS, ZERO_CAP,
       weapons, WEAPON_IDS, evolutions, EVOLUTION_IDS, upgradeData, chooseWeapon, activeWeaponId, weaponRank,
       fireVolley, fireRounds, radDps, radRisk, radAimTarget, radStacks, radDpsPerStack, blasterTarget, weaponTarget,
-      weaponAims, dropMine, detonateMine, mineDamage, mineRadius, mineRank, mineCap, mineFuse,
+      weaponAims, dropMine, detonateMine, mineDamage, mineRadius, mineRank, mineCap, mineFuse, fuseNow, armedBlastNow, oldestChargeNow,
       mineBlastRadius, mineAt, updateMines, MINE_RANKS, MINE_ARM, MINE_CAP, MINE_CAP_MAXED, MINE_ROLL_CAP,
       CLUSTER_SUBS, CLUSTER_RADIUS_FRACTION,
-      syncWeapons, pickChoices, draw,
+      syncWeapons, pickChoices, draw, spawnType, spawnDelay, spawnOne, threatFor, motionOn, flushShards,
+      setMotion: value => { motionOverride = value; },
       orbitRockCount, orbitRadius, orbitRockPositions, orbitDamage,
-      orbitHitInterval, orbitSplashRadius, orbitSplashDamage, orbitRockSpecs, orbitLanes,
+      orbitHitInterval, orbitSplashRadius, orbitSplashNow, orbitSplashDamage, orbitRockSpecs, orbitLanes,
       ensureAudio, applyAudioGain, unlockAudio, sfx, tone, renderAudioUI, saveSettings,
       audio, getVolume: () => volume, setVolume: value => { volume = value; },
       getSound: () => soundEnabled, setSound: value => { soundEnabled = value; },
       AUDIO_DEFAULTS, SFX_GAP,
       setHidden: value => { document.hidden = value; }, documentListeners: __documentListeners, storage: __storage,
-      getState: () => state, move: (x, y) => { pointer = { x, y }; }, keys, isPaused: () => paused, releaseInputs };
+      getState: () => state, move: (x, y) => { pointer = { x, y }; }, keys, isPaused: () => paused, releaseInputs,
+      formatSeed, parseSeed, dailySeed, todayStamp, armDaily, replayLast, replayEntry, weaponRecord,
+      buyDoctrine, toggleDoctrine, rerollChoices, doctrines, salvageFor,
+      onGameKeyDown, copyCurrentSeed, seedToCopy, weaponSlotFromCode,
+      threatEta, requestRestart, setAutoFire, setManualHold, siegeHint, tickRestartConfirm, leakingSoon, enteringSoon, breachingNow, divingNow, splittingSoon, escortedNow, wardenNow, lateSiegeNow, eliteNow, guardedNow, chargedNow, chargeFading, chargeCappedNow, pullingNow, gravityPullRange, gravitySplashRadius, gravityBurstNow, volatileSplashRadius, volatileBurstNow, chilledNow, meltdownVentNow, radCappedNow, arcCorridorNow, ARC_HALF_WIDTH, hostilesLabel, MAX_ALIVE, currentPassiveHint, renderLoadout,
+      renderUpgradeChoices, nextRankHint,
+      getHistory: () => history, getRecords: () => records, getLastRun: () => lastRun, getHangar: () => hangar };
     reset();
   `), sandbox);
-  return { ...sandbox.game, element, audioLog };
+  return { ...sandbox.game, element, audioLog, location: locationStub };
 }
 function visibleEnemy(game, type, x, y) {
   game.spawn(type);
@@ -233,6 +252,8 @@ test('pause freezes combat and repair caps at full health', () => {
   assert.equal(state.health, 90);
   game.gainXP(18); game.requestUpgrade(); state.choices = ['repair']; game.chooseUpgrade('repair');
   assert.equal(state.health, 100); assert.equal(state.build.repair, 1);
+  assert.match(game.element('status').textContent, /restored 10 integrity/);
+  assert.match(game.element('status').textContent, /Integrity 100%/);
 });
 
 test('losing focus does not pause the run', () => {
@@ -419,7 +440,8 @@ test('threat rises over time and siege carriers appear every four threats', () =
   assert.equal(state.phase, 'combat');
   assert.equal(state.threat, 6);
   assert.equal(bosses, 1);
-  assert.equal(game.element('threat').innerHTML, '∞<span> THREAT 6</span>');
+  assert.equal(game.element('threat').innerHTML, '∞<span> THREAT 6 · 30s</span>');
+  assert.match(game.element('status').textContent, /Threat 6/);
 });
 
 test('a run locks exactly one weapon with its own cooldown', () => {
@@ -434,6 +456,22 @@ test('a run locks exactly one weapon with its own cooldown', () => {
     assert.equal(game.element('rate-stat').textContent, (Number.isInteger(hz) ? hz : hz.toFixed(1)) + ' Hz');
     assert.equal(game.element('weapon-count').textContent, '1 WEAPON · ' + data.tag);
   }
+});
+
+test('dropping past the mine cap detonates the oldest charge and names it', () => {
+  const game = createGame(); game.chooseWeapon('mines'); const state = game.getState();
+  state.enemies.length = 0; state.spawnClock = 1e9;
+  for (let i = 0; i < game.mineCap(); i++) {
+    game.dropMine({ x: 120 + i, y: 400, vx: 0, vy: 0, radius: 80, damage: 20, arm: 0, sub: false });
+  }
+  const oldest = state.mines[0];
+  game.dropMine({ x: 300, y: 420, vx: 0, vy: 0, radius: 80, damage: 20, arm: 0, sub: false });
+  assert.equal(state.mines.length, game.mineCap());
+  assert.equal(state.mines.includes(oldest), false);
+  assert.match(game.element('status').textContent, /oldest charge detonated/);
+  assert.equal(game.oldestChargeNow(state.mines[0]), true);
+  assert.equal(game.oldestChargeNow(state.mines[1]), false);
+  assert.doesNotThrow(() => game.draw());
 });
 
 test('mines arm before detonating and damage enemies in range', () => {
@@ -535,6 +573,51 @@ test('a rolling charge is inert until it stops and arms', () => {
   assert.ok(enemy.hp < before, 'it detonates once it stops');
 });
 
+test('a Gravity run marks the charge burst on the aim target', () => {
+  const blaster = createGame(); blaster.chooseWeapon('blaster');
+  visibleEnemy(blaster, 'drone', 240, 220);
+  assert.equal(blaster.gravityBurstNow(), false);
+  const game = createGame(); game.chooseWeapon('gravity'); const state = game.getState(); state.spawnClock = 1e9;
+  state.enemies.length = 0;
+  assert.equal(game.gravityBurstNow(), false);
+  visibleEnemy(game, 'drone', 240, 220);
+  assert.equal(game.gravityBurstNow(), true);
+  assert.equal(game.gravitySplashRadius(), 34 + 8);
+  state.build.blast = 2;
+  assert.equal(game.gravitySplashRadius(), 34 + 8 + 28 + 12 * 2);
+  assert.doesNotThrow(() => game.draw());
+});
+
+test('a charged hull shows its Gravity pull range', () => {
+  const game = createGame(); game.chooseWeapon('gravity'); const state = game.getState(); state.spawnClock = 1e9;
+  const charged = visibleEnemy(game, 'drone', 240, 220);
+  const plain = visibleEnemy(game, 'drone', 160, 220);
+  game.applyGravity(charged, 2);
+  assert.equal(game.pullingNow(charged), true);
+  assert.equal(game.pullingNow(plain), false);
+  assert.equal(game.gravityPullRange(), 280);
+  state.build.singularity = 1;
+  assert.equal(game.gravityPullRange(), 280 * 1.35);
+  assert.equal(game.pullingNow(charged), true);
+  assert.doesNotThrow(() => game.draw());
+  const mines = createGame(); mines.chooseWeapon('mines');
+  const other = visibleEnemy(mines, 'drone', 240, 220);
+  mines.applyGravity(other, 2);
+  assert.equal(mines.pullingNow(other), false);
+});
+
+test('an armed mine shows its blast ring', () => {
+  const game = createGame(); game.chooseWeapon('mines'); const state = game.getState(); state.spawnClock = 1e9;
+  const rolling = { x: 240, y: 400, vx: 200, vy: 0, radius: 110, damage: 60, arm: 0, sub: false };
+  const arming = { x: 240, y: 400, vx: 0, vy: 0, radius: 110, damage: 60, arm: .4, sub: false };
+  const armed = { x: 240, y: 400, vx: 0, vy: 0, radius: 110, damage: 60, arm: 0, sub: false };
+  assert.equal(game.armedBlastNow(rolling), false);
+  assert.equal(game.armedBlastNow(arming), false);
+  assert.equal(game.armedBlastNow(armed), true);
+  state.mines.push(armed);
+  assert.doesNotThrow(() => game.draw());
+});
+
 test('phase rounds give a charge a proximity fuse that trips before contact', () => {
   const trips = pierce => {
     const game = createGame(); game.chooseWeapon('mines'); const state = game.getState(); state.spawnClock = 1e9;
@@ -548,6 +631,12 @@ test('phase rounds give a charge a proximity fuse that trips before contact', ()
   };
   assert.equal(trips(false), false, 'without the fuse a distant body does not trip the charge');
   assert.equal(trips(true), true, 'with the fuse the charge trips before contact');
+  const fused = createGame(); fused.chooseWeapon('mines'); fused.getState().build.pierce = 1;
+  const charge = { x: 240, y: 400, vx: 0, vy: 0, radius: 110, damage: 60, arm: 0, sub: false };
+  fused.getState().mines.push(charge);
+  assert.equal(fused.fuseNow(charge), true);
+  assert.equal(fused.fuseNow({ ...charge, arm: .4 }), false);
+  assert.doesNotThrow(() => fused.draw());
 });
 
 test('volatile rounds widen the blast and leave a burn patch', () => {
@@ -561,6 +650,7 @@ test('volatile rounds widen the blast and leave a burn patch', () => {
   assert.equal(game.mineBlastRadius(mine), 110 + 12 * 2, 'Volatile widens the blast');
   game.detonateMine({ ...mine });
   assert.ok(state.burns.length >= 1, 'Volatile leaves a burn patch');
+  assert.doesNotThrow(() => game.draw());
 });
 
 test('cluster sub-charges respect the live-charge cap and inherit the blast', () => {
@@ -617,6 +707,7 @@ test('mines stats text names the roll and reflects the owned passive', () => {
   game.updateUI();
   const plain = game.element('shot-total').textContent;
   assert.ok(plain.includes('roll'), 'the kinetic roll is named in the panel');
+  assert.ok(plain.includes('live 0/' + game.mineCap()), 'the live charge count is on the panel');
   state.build.pierce = 1; game.updateUI();
   const fused = game.element('shot-total').textContent;
   assert.ok(fused.includes('phase fuse'), 'Phase rounds is named when owned');
@@ -716,6 +807,38 @@ test('asteroid belt only damages bodies a rock actually touches', () => {
   for (let tick = 0; tick < 10; tick++) game.update(1 / 60);
   assert.equal(center.hp, centerHp, 'the old aura no longer damages the pilot position');
   assert.ok(onRing.hp < onRing.maxHp, 'a touched body takes contact damage');
+});
+
+test('Volatile rounds mark the blast on the aim target', () => {
+  const game = createGame(); game.chooseWeapon('blaster'); const state = game.getState(); state.spawnClock = 1e9;
+  visibleEnemy(game, 'drone', 240, 220);
+  assert.equal(game.volatileBurstNow(), false);
+  assert.equal(game.volatileSplashRadius(), 0);
+  state.build.blast = 2;
+  assert.equal(game.volatileBurstNow(), true);
+  assert.equal(game.volatileSplashRadius(), 28 + 12 * 2);
+  assert.doesNotThrow(() => game.draw());
+  const rad = createGame(); rad.chooseWeapon('rad'); rad.getState().spawnClock = 1e9;
+  visibleEnemy(rad, 'drone', 240, 220);
+  rad.getState().build.blast = 1;
+  assert.equal(rad.volatileBurstNow(), true);
+  const cryo = createGame(); cryo.chooseWeapon('cryo');
+  visibleEnemy(cryo, 'drone', 240, 220);
+  cryo.getState().build.blast = 2;
+  assert.equal(cryo.volatileBurstNow(), false);
+});
+
+test('Volatile rocks mark their detonation radius', () => {
+  const game = createGame(); game.chooseWeapon('orbit'); const state = game.getState(); state.spawnClock = 1e9;
+  assert.equal(game.orbitSplashNow(), false);
+  assert.equal(game.orbitSplashRadius(), 0);
+  state.build.blast = 2;
+  assert.equal(game.orbitSplashNow(), true);
+  assert.equal(game.orbitSplashRadius(), 30 + 14 * 2);
+  assert.doesNotThrow(() => game.draw());
+  const blaster = createGame(); blaster.chooseWeapon('blaster');
+  blaster.getState().build.blast = 2;
+  assert.equal(blaster.orbitSplashNow(), false);
 });
 
 test('a grinding rock respects the per-enemy contact cooldown', () => {
@@ -838,6 +961,20 @@ test('taking the arc laser removes the blaster and the evolved weapon starts rea
   game.firePilot(enemy); assert.equal(state.bullets.length, 0);
 });
 
+test('an Arc laser run marks the beam corridor', () => {
+  const blaster = createGame(); blaster.chooseWeapon('blaster');
+  visibleEnemy(blaster, 'drone', 240, 220);
+  assert.equal(blaster.arcCorridorNow(), false);
+  const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
+  state.build = { blaster: game.weapons.blaster.max, pierce: 1 };
+  game.gainXP(18); game.requestUpgrade(); state.choices = ['arc']; game.chooseUpgrade('arc');
+  state.enemies.length = 0;
+  assert.equal(game.arcCorridorNow(), false);
+  visibleEnemy(game, 'tank', 240, 200);
+  assert.equal(game.arcCorridorNow(), true);
+  assert.doesNotThrow(() => game.draw());
+});
+
 test('arc laser damages every enemy along the aim line and nothing beside it', () => {
   const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
   state.build = { blaster: game.weapons.blaster.max, pierce: 1 };
@@ -852,7 +989,9 @@ test('arc laser damages every enemy along the aim line and nothing beside it', (
   assert.ok(aligned.hp < alignedHp, 'the enemy in the beam takes damage');
   assert.equal(beside.hp, besideHp, 'an enemy beside the beam is untouched');
   assert.equal(state.bullets.length, 0, 'the beam is not a projectile');
-  assert.ok(state.effects.some(effect => effect.beam));
+  assert.ok(state.effects.some(effect => effect.beam && effect.halfWidth === game.ARC_HALF_WIDTH));
+  assert.equal(game.arcCorridorNow(), true);
+  assert.doesNotThrow(() => game.draw());
   assert.equal(game.element('rate-stat').textContent, '5 Hz');
   // Auto-fire still gates the evolution, exactly like every other weapon.
   game.element('auto-fire').checked = false; state.effects = [];
@@ -880,8 +1019,9 @@ test('singularity reports its own evolved pull in the stats panel', () => {
   assert.ok(game.element('shot-total').textContent.includes('170 px well'));
   assert.equal(game.element('weapon-count').textContent, '1 WEAPON · SINGULARITY');
   const details = game.element('loadout').children.filter(child => child.className === 'loadout-detail');
-  assert.equal(details.length, 1, 'the evolved core row names the well');
+  assert.ok(details.length >= 1, 'the evolved core row names the well');
   assert.ok(details[0].textContent.includes('Collapse well'));
+  assert.match(details.map(line => line.textContent).join(' '), /Explodes in a 40 px radius/);
 });
 
 test('singularity opens a collapse well on every fourth volley only', () => {
@@ -927,6 +1067,7 @@ test('a well pulls bodies inward and implodes through damage over time on expiry
   const start = laneDistance();
   game.openWell(240, 320);
   assert.equal(state.wells.length, 1, 'the well is a world entity in state.wells');
+  assert.match(game.element('status').textContent, /collapse well opened/);
   for (let tick = 0; tick < 20; tick++) game.update(1 / 60);
   assert.ok(state.wells.length === 1, 'the well is still alive');
   assert.ok(laneDistance() < start, 'the well drags a body inward');
@@ -936,6 +1077,7 @@ test('a well pulls bodies inward and implodes through damage over time on expiry
   const hpBefore = enemy.hp, killsBefore = state.kills;
   for (let tick = 0; tick < Math.ceil(game.SINGULARITY_WELL_LIFE * 60) + 4; tick++) game.update(1 / 60);
   assert.equal(state.wells.length, 0, 'expiry removes the well unconditionally');
+  assert.match(game.element('status').textContent, /collapse well imploded/);
   assert.ok(enemy.hp < hpBefore, 'the implosion crushes bodies inside the radius');
   assert.equal(state.kills, killsBefore, 'a surviving body credits no kill');
   // A well with nobody inside still leaves on time.
@@ -1017,6 +1159,7 @@ test('cryo stacks slow less each time, then crawl until the shatter gap', () => 
   assert.equal(enemy.hp, hpBefore, 'crossing the gap without a hit must not kill');
   game.hit(enemy, 0);
   assert.equal(enemy.hp, 0, 'filling the shatter gap executes the target');
+  assert.match(game.element('status').textContent, /shattered/);
   assert.equal(enemy.frozen, false);
   assert.equal(enemy.cryoStacks, 0);
   // A fresh target: frost rounds are projectiles with a slow-stack payload and no damage.
@@ -1137,8 +1280,9 @@ test('absolute zero names its frost field on the panel', () => {
   assert.ok(game.evolutions.absolute.description.includes(String(game.ZERO_BURST_STACKS)));
   assert.equal(game.element('weapon-count').textContent, '1 WEAPON · ABSOLUTE ZERO');
   const details = game.element('loadout').children.filter(child => child.className === 'loadout-detail');
-  assert.equal(details.length, 1, 'the evolved core row names the field');
+  assert.ok(details.length >= 1, 'the evolved core row names the field');
   assert.ok(details[0].textContent.includes('Frost field'));
+  assert.match(details.map(line => line.textContent).join(' '), /Explodes in a 40 px radius/);
 });
 
 test('a crawl plants a frost field and base cryo plants none', () => {
@@ -1156,9 +1300,11 @@ test('a crawl plants a frost field and base cryo plants none', () => {
     while (!enemy.frozen) game.applyChill(enemy, 1);
   }
   assert.equal(state.zeros.length, game.ZERO_CAP, 'a packed crawl stops at the field cap');
+  assert.match(game.element('status').textContent, /frost field cap is full/);
   assert.equal(state.zeros[0].radius, game.ZERO_RADIUS);
   assert.equal(state.zeros[0].life, game.ZERO_LIFE);
   assert.ok(state.enemies.filter(enemy => enemy.frozen).length > game.ZERO_CAP, 'later crawls still crawl without a field');
+  assert.match(game.element('status').textContent, /frost field cap is full/);
 });
 
 test('a frost field pulses stacks, and the expiry burst shatters and chains', () => {
@@ -1169,6 +1315,7 @@ test('a frost field pulses stacks, and the expiry burst shatters and chains', ()
   const pulsed = visibleEnemy(game, 'drone', 240, 320);
   pulsed.hp = pulsed.maxHp = 5000;
   game.openZero(pulsed.x, pulsed.y);
+  assert.match(game.element('status').textContent, /frost field opened/);
   game.update(game.ZERO_PULSE - 1e-4);
   assert.equal(pulsed.cryoStacks || 0, 0, 'the field waits out its pulse');
   assert.equal(pulsed.hp, pulsed.maxHp);
@@ -1259,6 +1406,38 @@ function radDpsAtOne(game, enemy) {
   return dps;
 }
 
+test('a radiation hull at the stack cap carries ticks', () => {
+  const game = createGame(); game.chooseWeapon('rad'); const state = game.getState(); state.spawnClock = 1e9;
+  const enemy = visibleEnemy(game, 'tank', 240, 300);
+  game.applyRad(enemy, 12);
+  assert.equal(game.radCappedNow(enemy), false);
+  game.applyRad(enemy, game.RAD_MAX_STACKS);
+  assert.equal(enemy.rad, game.RAD_MAX_STACKS);
+  assert.equal(game.radCappedNow(enemy), true);
+  assert.doesNotThrow(() => game.draw());
+});
+
+test('a charged hull at the stack cap carries ticks', () => {
+  const game = createGame(); game.chooseWeapon('gravity'); const state = game.getState(); state.spawnClock = 1e9;
+  const enemy = visibleEnemy(game, 'drone', 240, 220);
+  game.applyGravity(enemy, 2);
+  assert.equal(game.chargeCappedNow(enemy), false);
+  game.applyGravity(enemy, game.GRAVITY_MAX);
+  assert.equal(enemy.charge, game.GRAVITY_MAX);
+  assert.equal(game.chargeCappedNow(enemy), true);
+  assert.doesNotThrow(() => game.draw());
+});
+
+test('a frozen charged hull keeps its pull range', () => {
+  const game = createGame(); game.chooseWeapon('gravity'); const state = game.getState(); state.spawnClock = 1e9;
+  const enemy = visibleEnemy(game, 'drone', 240, 220);
+  game.applyGravity(enemy, 3);
+  enemy.frozen = true; enemy.cryoStacks = 4; enemy.cryoFreezeStacks = 4;
+  assert.equal(game.chargedNow(enemy), true);
+  assert.equal(game.pullingNow(enemy), true);
+  assert.doesNotThrow(() => game.draw());
+});
+
 test('rad per-stack damage is halved', () => {
   const game = createGame(); game.chooseWeapon('rad'); const state = game.getState();
   state.spawnClock = 1e9;
@@ -1270,6 +1449,61 @@ test('rad per-stack damage is halved', () => {
   state.build.meltdown = 1;
   assert.equal(game.radDpsPerStack(), 6, 'Meltdown is 1.5x the base value');
   assert.equal(game.radDps(enemy), 240, 'a saturated Meltdown target caps at 240 DPS');
+});
+
+test('a Meltdown host marks the radiation it will vent', () => {
+  const game = createGame(); game.chooseWeapon('rad'); const state = game.getState(); state.spawnClock = 1e9;
+  const host = visibleEnemy(game, 'drone', 220, 260);
+  game.applyRad(host, 6);
+  assert.equal(game.meltdownVentNow(host), false);
+  state.build.meltdown = 1;
+  assert.equal(game.meltdownVentNow(host), true);
+  const clean = visibleEnemy(game, 'drone', 280, 260);
+  assert.equal(game.meltdownVentNow(clean), false);
+  assert.doesNotThrow(() => game.draw());
+});
+
+test('a Meltdown death vents radiation onto nearby enemies and marks the spread', () => {
+  const game = createGame(); game.chooseWeapon('rad'); const state = game.getState();
+  state.spawnClock = 1e9; state.build.meltdown = 1;
+  state.enemies.length = 0;
+  const host = visibleEnemy(game, 'drone', 200, 300); host.hp = 1; host.speed = 0;
+  const near = visibleEnemy(game, 'drone', 240, 300); near.speed = 0; near.hp = near.maxHp = 5000;
+  const far = visibleEnemy(game, 'drone', 200, 300 + game.MELTDOWN_SPREAD + near.radius + 40); far.speed = 0; far.hp = far.maxHp = 5000;
+  game.applyRad(host, 8);
+  game.hit(host, 5);
+  assert.equal(host.hp <= 0, true);
+  assert.ok(near.rad >= 4, 'a nearby host should receive the vented stacks');
+  assert.equal(far.rad || 0, 0, 'a body outside the vent stays clean');
+  assert.ok(state.effects.some(effect => effect.meltdown), 'the vent draws a spread mark');
+  assert.doesNotThrow(() => game.draw());
+});
+
+test('a Cryo run marks the burst radius on the aim target', () => {
+  const blaster = createGame(); blaster.chooseWeapon('blaster');
+  visibleEnemy(blaster, 'drone', 240, 220);
+  assert.equal(blaster.cryoBurstNow(), false);
+  const game = createGame(); game.chooseWeapon('cryo'); const state = game.getState(); state.spawnClock = 1e9;
+  state.enemies.length = 0;
+  assert.equal(game.cryoBurstNow(), false);
+  visibleEnemy(game, 'drone', 240, 220);
+  assert.equal(game.cryoBurstNow(), true);
+  assert.equal(game.cryoSplashRadius(), game.cryoBurstRadius());
+  state.build.blast = 2;
+  assert.equal(game.cryoSplashRadius(), game.cryoBurstRadius() + 20 + 10 * 2);
+  assert.doesNotThrow(() => game.draw());
+});
+
+test('a chilled hull shows its Cryo stacks before the crawl', () => {
+  const game = createGame(); game.chooseWeapon('cryo');
+  const enemy = visibleEnemy(game, 'drone', 220, 260);
+  game.applyChill(enemy, 2);
+  assert.equal(enemy.frozen, false);
+  assert.equal(game.chilledNow(enemy), true);
+  assert.ok(enemy.cryoStacks >= 2);
+  assert.doesNotThrow(() => game.draw());
+  while (!enemy.frozen) game.applyChill(enemy, 1);
+  assert.equal(game.chilledNow(enemy), false);
 });
 
 test('rad damage over time awards XP and score exactly once', () => {
@@ -1517,6 +1751,9 @@ test('the locked weapon is shown as a rank row in the loadout', () => {
   assert.equal(loadout.children[0].className, 'loadout-item core');
   assert.equal(loadout.children[0].children[1].textContent, 'Rad');
   assert.equal(loadout.children[0].children[2].textContent, 'LOCKED · RANK 1 / 5');
+  assert.equal(loadout.children[1].className, 'loadout-detail');
+  assert.match(loadout.children[1].textContent, /Meltdown/);
+  assert.match(loadout.children[1].textContent, /Phase rounds/);
   assert.equal(state.weaponId, 'rad');
 });
 
@@ -1540,6 +1777,7 @@ test('draw renders every enemy, mine, and effect state without throwing', () => 
   const irradiated = visibleEnemy(game, 'runner', 340, 280);
   const charged = visibleEnemy(game, 'drone', 160, 420);
   const boss = visibleEnemy(game, 'boss', 240, 160);
+  visibleEnemy(game, 'drone', 180, 590);
   game.applyChill(chilled, 1);
   while (!frozen.frozen) game.applyChill(frozen, 1);
   game.applyRad(irradiated, 12);
@@ -1718,10 +1956,1053 @@ test('audio controls render their state for screen readers', () => {
   assert.equal(game.element('volume').value, '100');
 });
 
+test('early threats keep the original trash mix and later threats add specialists', () => {
+  const game = createGame(); game.beginRun();
+  const seen = threat => {
+    const counts = {};
+    for (let i = 0; i < 400; i++) {
+      const type = game.spawnType(threat);
+      counts[type] = (counts[type] || 0) + 1;
+    }
+    return counts;
+  };
+  const opening = seen(1);
+  assert.deepEqual(Object.keys(opening), ['drone']);
+  const third = seen(3);
+  assert.ok(third.drone > 0 && third.runner > 0 && third.tank > 0);
+  assert.equal(third.skiff, undefined); assert.equal(third.lancer, undefined); assert.equal(third.splitter, undefined);
+  const later = seen(6);
+  assert.equal(later.skiff, undefined);
+  assert.ok(later.lancer > 0 && later.splitter > 0);
+});
+
+test('spawn pacing holds the early curve and eases after the 300s checkpoint', () => {
+  const game = createGame();
+  assert.equal(game.threatFor(299), 10);
+  assert.equal(game.threatFor(300), 11);
+  assert.equal(game.spawnDelay(11), Math.max(.3, 1.2 - 11 * .06));
+  assert.ok(game.spawnDelay(12) > Math.max(.3, 1.2 - 12 * .06));
+  assert.ok(game.spawnDelay(20) >= .42);
+  assert.ok(game.spawnDelay(20) > .3);
+});
+
+test('lancers dive toward the defender', () => {
+  const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  const lancer = game.spawn('lancer');
+  lancer.x = lancer.originX = 120; lancer.y = 300; lancer.speed = 0; lancer.diving = true;
+  state.pilot.x = 320;
+  const lancerBefore = lancer.originX;
+  game.update(1 / 30);
+  assert.ok(lancer.originX > lancerBefore, 'a diving lancer closes on the defender');
+});
+
+test('a splitter kill releases shards and a tank telegraphs its breach', () => {
+  const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  const splitter = visibleEnemy(game, 'splitter', 240, 220);
+  game.hit(splitter, 1e9);
+  game.update(1 / 60);
+  assert.equal(state.enemies.filter(enemy => enemy.type === 'shard').length, 2);
+  assert.match(game.element('status').textContent, /shed two shards/);
+  state.enemies.length = 0;
+  for (let i = 0; i < 39; i++) visibleEnemy(game, 'drone', 80 + (i % 10) * 20, 120);
+  const packed = visibleEnemy(game, 'splitter', 240, 220);
+  game.hit(packed, 1e9);
+  game.update(1 / 60);
+  assert.equal(state.enemies.filter(enemy => enemy.type === 'shard').length, 2);
+  assert.doesNotThrow(() => game.draw());
+  const tank = visibleEnemy(game, 'tank', 240, 560);
+  tank.speed = 0;
+  game.update(1 / 60);
+  assert.equal(tank.breach, 'windup');
+  assert.ok(tank.telegraph > 0);
+});
+
+test('a damaged carrier changes phase and summons escorts', () => {
+  const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  const boss = visibleEnemy(game, 'boss', 240, 160);
+  boss.hp = boss.maxHp * .5; boss.attackClock = 3;
+  game.update(1 / 60);
+  assert.equal(boss.phase, 2);
+  assert.equal(boss.summoned, true);
+  assert.equal(game.escortedNow(boss), true);
+  assert.match(game.element('banner').textContent, /CARRIER PHASE 2/);
+  assert.match(game.element('status').textContent, /called two escorts/);
+  assert.ok(state.enemies.filter(enemy => enemy.type === 'drone').length >= 2);
+  boss.hp = boss.maxHp * .2; boss.attackClock = 3;
+  game.update(1 / 60);
+  assert.equal(boss.phase, 3);
+  assert.match(game.element('status').textContent, /carrier dropped to phase 3/);
+  const packed = createGame(); packed.beginRun();
+  packed.element('auto-fire').checked = false;
+  packed.getState().spawnClock = 1e9;
+  packed.getState().enemies.length = 0;
+  for (let i = 0; i < 39; i++) visibleEnemy(packed, 'drone', 80 + (i % 10) * 20, 120);
+  const packedBoss = visibleEnemy(packed, 'boss', 240, 160);
+  packedBoss.hp = packedBoss.maxHp * .5; packedBoss.attackClock = 3;
+  packed.update(1 / 60);
+  assert.equal(packedBoss.summoned, true);
+  assert.equal(packed.getState().enemies.filter(enemy => enemy.type === 'drone').length, 41);
+  assert.match(packed.element('status').textContent, /called two escorts/);
+});
+
+test('every eighth threat brings a warden that marks a strike', () => {
+  const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
+  state.threat = 7; state.runTime = 209.99; state.enemies.length = 0;
+  game.update(.02);
+  assert.equal(state.threat, 8);
+  const warden = state.enemies.find(enemy => enemy.role === 'warden');
+  assert.ok(warden, 'threat 8 should spawn a warden');
+  warden.y = 140; warden.attackClock = 0;
+  game.update(1 / 60);
+  assert.ok(warden.strike, 'the warden marks the defender');
+  warden.strike.x = 40; warden.strike.y = 90; warden.strike.life = .01;
+  game.update(1 / 60);
+  assert.equal(warden.strike, null);
+  assert.match(game.element('status').textContent, /warden strike missed/);
+  warden.hp = warden.maxHp * .5;
+  game.update(1 / 60);
+  assert.equal(warden.phase, 2);
+  assert.match(game.element('status').textContent, /warden dropped to phase 2/);
+});
+
+test('kills request hit-stop and shake unless motion is off', () => {
+  const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
+  game.setMotion(true);
+  const enemy = visibleEnemy(game, 'drone', 200, 220);
+  game.hit(enemy, 1e9);
+  assert.ok(state.hitStop > 0);
+  assert.ok(state.shake > 0);
+  game.setMotion(false);
+  state.hitStop = 0; state.shake = 0;
+  const other = visibleEnemy(game, 'runner', 260, 220);
+  game.hit(other, 1e9);
+  assert.equal(state.hitStop, 0);
+  assert.equal(state.shake, 0);
+  assert.equal(game.motionOn(), false);
+});
+
+test('draw renders specialist hulls, a warden strike, and hostile diamonds without throwing', () => {
+  const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
+  state.enemies.length = 0;
+  visibleEnemy(game, 'lancer', 200, 280).telegraph = .2;
+  visibleEnemy(game, 'splitter', 300, 240);
+  visibleEnemy(game, 'shard', 340, 260);
+  const elite = visibleEnemy(game, 'drone', 160, 200); elite.elite = true;
+  const warden = game.spawn('warden');
+  warden.x = warden.originX = 240; warden.y = 150;
+  warden.strike = { x: 240, y: 520, life: .4 };
+  warden.phase = 3;
+  const incoming = game.spawn('warden');
+  incoming.x = incoming.originX = 180;
+  state.health = 20;
+  state.bullets.push({ x: 200, y: 300, vx: 0, vy: 145, enemy: true, radius: 6, color: '#ffd36a', life: 1, damage: 4 });
+  assert.doesNotThrow(() => game.draw());
+});
+
 test('a restart returns to the weapon picker', () => {
   const game = createGame(19, { audio: true });
   game.chooseWeapon('rad'); game.getState().threat = 9;
   game.reset();
   assert.equal(game.getState().phase, 'ready');
   assert.equal(game.getState().weaponId, null);
+});
+
+function spawnField(game, count = 10, threat = 3) {
+  const field = [];
+  for (let i = 0; i < count; i++) {
+    const enemy = game.spawn(game.spawnType(threat));
+    field.push({ type: enemy.type, x: enemy.x, elite: !!enemy.elite });
+  }
+  return field;
+}
+
+test('the same seed replays the same hostile field', () => {
+  const first = createGame(); first.element('seed-input').value = 'A1B2C3D4'; first.chooseWeapon('blaster');
+  const second = createGame(99); second.element('seed-input').value = 'A1B2C3D4'; second.chooseWeapon('blaster');
+  assert.equal(first.getState().seed, second.getState().seed);
+  assert.equal(first.formatSeed(first.getState().seed), 'A1B2C3D4');
+  const matched = spawnField(first);
+  assert.deepEqual(matched, spawnField(second));
+  const other = createGame(); other.element('seed-input').value = 'FFFFFFFF'; other.chooseWeapon('blaster');
+  assert.notDeepEqual(matched, spawnField(other));
+});
+
+test('cosmetic particles do not disturb the seeded spawn stream', () => {
+  const quiet = createGame(); quiet.element('seed-input').value = 'C0FFEE'; quiet.chooseWeapon('cryo');
+  const noisy = createGame(); noisy.element('seed-input').value = 'C0FFEE'; noisy.chooseWeapon('cryo');
+  for (let i = 0; i < 20; i++) noisy.hit(noisy.spawn('drone', { x: 200, y: 200 }), 1e9);
+  assert.deepEqual(spawnField(quiet, 6), spawnField(noisy, 6));
+});
+
+test('a daily run locks the UTC seed and keeps its own best', () => {
+  const game = createGame();
+  const day = game.todayStamp();
+  game.armDaily();
+  assert.equal(game.element('seed-input').value, 'DAILY');
+  game.armDaily();
+  assert.equal(game.element('seed-input').value, '');
+  assert.equal(game.element('daily-run').textContent, 'Daily run');
+  game.armDaily();
+  assert.equal(game.element('seed-input').value, 'DAILY');
+  game.chooseWeapon('mines');
+  assert.equal(game.getState().mode, 'daily');
+  assert.equal(game.getState().seed, game.dailySeed(day));
+  assert.equal(game.getState().day, day);
+  const state = game.getState();
+  state.score = 420; state.threat = 6; state.kills = 12; state.runTime = 90;
+  game.damageBase(1000);
+  assert.equal(state.phase, 'lost');
+  const saved = JSON.parse(game.storage.get('skyhold-survivor-records'));
+  assert.equal(saved.daily.day, day);
+  assert.equal(saved.daily.best, 420);
+  const history = JSON.parse(game.storage.get('skyhold-survivor-history'));
+  assert.equal(history[0].mode, 'daily');
+  assert.equal(history[0].weapon, 'mines');
+});
+
+test('finishing a run writes history, weapon records, and never buffs combat', () => {
+  const game = createGame(19, { storage: {
+    'skyhold-survivor-records': JSON.stringify({ runs: 2, weapons: { rad: { best: 50, threat: 3, evolved: false } }, daily: { day: '', best: 0 } })
+  } });
+  game.chooseWeapon('rad');
+  const state = game.getState();
+  state.score = 180; state.threat = 5; state.level = 4; state.kills = 20; state.runTime = 75;
+  const damageBefore = 40;
+  game.damageBase(1000);
+  assert.equal(game.getHistory().length, 1);
+  assert.equal(game.weaponRecord('rad').best, 180);
+  assert.equal(game.weaponRecord('rad').threat, 5);
+  assert.equal(game.getRecords().runs, 3);
+  assert.ok(game.getHangar().salvage >= 8);
+  game.reset(); game.chooseWeapon('blaster');
+  assert.equal(game.getState().health, 100);
+  const enemy = game.spawn('drone', { x: 240, y: 200 });
+  const hp = enemy.hp;
+  game.applyBulletHit(enemy, { weaponId: 'blaster', damage: damageBefore, slow: false, splash: 0 });
+  assert.equal(enemy.hp, hp - damageBefore);
+});
+
+test('replaying a lost seed restores the same weapon and hostile field', () => {
+  const game = createGame();
+  game.element('seed-input').value = 'FACEB00C';
+  game.chooseWeapon('gravity');
+  const seed = game.getState().seed;
+  const field = spawnField(game, 8, 4);
+  game.damageBase(1000);
+  game.replayLast();
+  assert.equal(game.getState().phase, 'combat');
+  assert.equal(game.getState().weaponId, 'gravity');
+  assert.equal(game.getState().seed, seed);
+  assert.deepEqual(spawnField(game, 8, 4), field);
+});
+
+test('a corrupt history save is ignored and the log stays capped', () => {
+  const game = createGame(19, { storage: { 'skyhold-survivor-history': '{nope' } });
+  assert.deepEqual(game.getHistory(), []);
+  for (let i = 0; i < 10; i++) {
+    game.chooseWeapon('blaster');
+    game.getState().score = i + 1;
+    game.damageBase(1000);
+    game.reset();
+  }
+  assert.equal(game.getHistory().length, 8);
+  assert.equal(game.getHistory()[0].score, 10);
+});
+
+test('restarting a live run logs the sortie and awards salvage', () => {
+  const game = createGame();
+  game.chooseWeapon('cryo');
+  game.getState().score = 40; game.getState().threat = 3; game.getState().kills = 6;
+  game.reset();
+  assert.equal(game.getHistory().length, 1);
+  assert.equal(game.getHistory()[0].weapon, 'cryo');
+  assert.equal(game.getHangar().salvage, game.salvageFor({ score: 40, threat: 3, evolved: false }));
+});
+
+test('tapping a logged sortie replays its seed and weapon', () => {
+  const game = createGame();
+  game.element('seed-input').value = 'BEEF1234';
+  game.chooseWeapon('orbit');
+  const seed = game.getState().seed;
+  const field = spawnField(game, 6, 3);
+  game.damageBase(1000);
+  game.replayEntry(game.getHistory()[0]);
+  assert.equal(game.getState().weaponId, 'orbit');
+  assert.equal(game.getState().seed, seed);
+  assert.deepEqual(spawnField(game, 6, 3), field);
+});
+
+test('a live sortie asks twice before a history replay abandons the run', () => {
+  const game = createGame();
+  game.element('seed-input').value = 'BEEF1234';
+  game.chooseWeapon('orbit');
+  game.damageBase(1000);
+  game.reset();
+  game.chooseWeapon('blaster');
+  const liveSeed = game.getState().seed;
+  assert.equal(game.replayEntry(game.getHistory()[0]), false);
+  assert.equal(game.getState().phase, 'combat');
+  assert.equal(game.getState().weaponId, 'blaster');
+  assert.equal(game.getState().seed, liveSeed);
+  assert.match(game.element('history').children[0].children[1].textContent, /CONFIRM/);
+  game.tickRestartConfirm(3);
+  assert.doesNotMatch(game.element('history').children[0].children[1].textContent, /CONFIRM/);
+  assert.equal(game.replayEntry(game.getHistory()[0]), false);
+  assert.equal(game.replayEntry(game.getHistory()[0]), true);
+  assert.equal(game.getState().phase, 'combat');
+  assert.equal(game.getState().weaponId, 'orbit');
+});
+
+test('hangar doctrines are bought with salvage and persist', () => {
+  const game = createGame(19, { storage: {
+    'skyhold-survivor-hangar': JSON.stringify({ salvage: 90, owned: {}, equipped: {} })
+  } });
+  assert.equal(game.buyDoctrine('reroll'), true);
+  assert.equal(game.getHangar().salvage, 40);
+  assert.equal(game.getHangar().owned.reroll, true);
+  assert.equal(game.buyDoctrine('secondWind'), false);
+  const saved = JSON.parse(game.storage.get('skyhold-survivor-hangar'));
+  assert.equal(saved.owned.reroll, true);
+  assert.equal(saved.salvage, 40);
+});
+
+test('scavenger adds XP on a free run and stays off the daily field', () => {
+  const hangar = JSON.stringify({ salvage: 0, owned: { scavenger: true }, equipped: { scavenger: true } });
+  const free = createGame(19, { storage: { 'skyhold-survivor-hangar': hangar } });
+  free.chooseWeapon('blaster');
+  const drone = visibleEnemy(free, 'drone', 200, 250);
+  free.hit(drone, 1000);
+  assert.equal(free.getState().xp, 6);
+  const daily = createGame(19, { storage: { 'skyhold-survivor-hangar': hangar } });
+  daily.armDaily();
+  assert.ok(daily.element('hangar').children.map(row => row.children[2].textContent).includes('Daily off'));
+  daily.armDaily();
+  assert.ok(daily.element('hangar').children.map(row => row.children[2].textContent).includes('Equipped'));
+  daily.armDaily();
+  daily.chooseWeapon('blaster');
+  const other = visibleEnemy(daily, 'drone', 200, 250);
+  daily.hit(other, 1000);
+  assert.equal(daily.getState().xp, 5);
+  const hangarButtons = daily.element('hangar').children.map(row => row.children[2].textContent);
+  assert.ok(hangarButtons.includes('Daily off'));
+});
+
+test('second wind holds one lethal leak, then the next one ends the run', () => {
+  const game = createGame(19, { storage: {
+    'skyhold-survivor-hangar': JSON.stringify({ salvage: 0, owned: { secondWind: true }, equipped: { secondWind: true } })
+  } });
+  game.chooseWeapon('blaster');
+  game.damageBase(1000);
+  assert.equal(game.getState().phase, 'combat');
+  assert.equal(game.getState().health, 10);
+  game.damageBase(1000);
+  assert.equal(game.getState().phase, 'lost');
+});
+
+test('choice reroll redraws level-up offers once per run', () => {
+  const game = createGame(19, { storage: {
+    'skyhold-survivor-hangar': JSON.stringify({ salvage: 0, owned: { reroll: true }, equipped: { reroll: true } })
+  } });
+  game.chooseWeapon('blaster');
+  game.gainXP(18); game.requestUpgrade();
+  assert.equal(game.getState().phase, 'upgrade');
+  assert.equal(game.getState().rerolls, 1);
+  assert.equal(game.element('upgrade-reroll').hidden, false);
+  assert.match(game.element('upgrade-reroll').textContent, /R/);
+  assert.match(game.element('upgrade-hint').textContent, /REROLL WITH R/);
+  assert.equal(game.rerollChoices(), true);
+  assert.equal(game.getState().rerolls, 0);
+  assert.equal(game.getState().choices.length, 3);
+  assert.equal(game.rerollChoices(), false);
+});
+
+test('a corrupt hangar save starts with empty salvage and no doctrines', () => {
+  const game = createGame(19, { storage: { 'skyhold-survivor-hangar': '{nope' } });
+  assert.equal(game.getHangar().salvage, 0);
+  assert.equal(game.getHangar().owned.reroll, false);
+});
+
+test('weapon cards show a slot number and a short blurb', () => {
+  const game = createGame();
+  const cards = game.element('class-picker').children;
+  assert.equal(cards.length, 6);
+  assert.equal(cards[0].children[0].className, 'class-key');
+  assert.equal(cards[0].children[0].textContent, '1');
+  assert.equal(cards[5].children[0].textContent, '6');
+  assert.match(cards[0].children[4].textContent, /Arc laser/);
+  assert.match(cards[0].children[4].textContent, /Pairs with Phase rounds/);
+  assert.match(cards[1].children[4].textContent, /Pairs with Volatile rounds/);
+  assert.ok(cards[2].title.length > cards[2].children[4].textContent.length);
+});
+
+test('tab cycles weapon cards on the ready screen', () => {
+  const game = createGame();
+  let prevented = false;
+  game.onGameKeyDown({ code: 'Tab', shiftKey: false, preventDefault() { prevented = true; }, target: { closest: () => null } });
+  assert.equal(prevented, true);
+  assert.equal(game.getState().phase, 'ready');
+});
+
+test('number keys lock a weapon on the ready screen', () => {
+  const game = createGame();
+  game.onGameKeyDown({ code: 'Digit3', repeat: false, preventDefault() {}, target: { closest: () => null } });
+  assert.equal(game.getState().weaponId, 'cryo');
+  assert.equal(game.getState().phase, 'combat');
+});
+
+test('number keys stay in the seed field while it is focused', () => {
+  const game = createGame();
+  game.element('seed-input').value = '11';
+  game.onGameKeyDown({
+    code: 'Digit2', repeat: false,
+    preventDefault() { throw new Error('seed typing must keep the digit'); },
+    target: { closest: sel => String(sel).includes('input') ? game.element('seed-input') : null }
+  });
+  assert.equal(game.getState().phase, 'ready');
+  assert.equal(game.getState().weaponId, null);
+});
+
+test('the battle strip shows score, time, and the live seed', () => {
+  const game = createGame();
+  assert.equal(game.element('copy-seed').disabled, true);
+  game.element('seed-input').value = 'A1B2C3D4';
+  game.element('seed-input').listeners.input();
+  assert.equal(game.element('run-seed').textContent, 'SEED A1B2C3D4');
+  game.chooseWeapon('blaster');
+  game.getState().score = 120;
+  game.getState().runTime = 75;
+  game.getState().spawnClock = 1e9;
+  game.updateUI();
+  assert.equal(game.element('run-score').textContent, '120');
+  assert.equal(game.element('run-time').textContent, '01:15');
+  assert.equal(game.element('run-seed').textContent, 'SEED A1B2C3D4');
+  game.update(1);
+  assert.equal(game.element('run-time').textContent, '01:16');
+  assert.match(game.copyCurrentSeed(), /seed=A1B2C3D4/);
+  assert.match(game.copyCurrentSeed(), /weapon=blaster/);
+  assert.match(game.element('status').textContent, /Copied share link for seed A1B2C3D4/);
+  game.onGameKeyDown({ code: 'KeyC', repeat: false, preventDefault() {}, target: { closest: () => null } });
+  assert.match(game.element('status').textContent, /Copied share link for seed A1B2C3D4/);
+  assert.equal(game.element('copy-seed').textContent, 'Copied');
+});
+
+test('C stays in the seed field while it is focused', () => {
+  const game = createGame();
+  game.element('seed-input').value = 'A1B2C3D4';
+  game.element('seed-input').listeners.input();
+  game.onGameKeyDown({
+    code: 'KeyC', repeat: false,
+    preventDefault() { throw new Error('seed typing must keep C'); },
+    target: { closest: sel => String(sel).includes('input') ? game.element('seed-input') : null }
+  });
+  assert.doesNotMatch(String(game.element('status').textContent || ''), /Copied share link/);
+});
+
+test('the battle strip shows the live mine charge count', () => {
+  const game = createGame();
+  game.chooseWeapon('blaster');
+  game.updateUI();
+  assert.equal(game.element('run-mines').hidden, true);
+  const mines = createGame();
+  mines.chooseWeapon('mines');
+  mines.getState().spawnClock = 1e9;
+  mines.element('auto-fire').checked = true;
+  mines.updateUI();
+  assert.equal(mines.element('run-mines').hidden, false);
+  assert.match(mines.element('run-mines').innerHTML, /0\/6/);
+  mines.update(1 / 60);
+  mines.updateUI();
+  assert.match(mines.element('run-mines').innerHTML, /1\/6/);
+  const cluster = createGame();
+  cluster.chooseWeapon('mines');
+  cluster.getState().build.mines = 5;
+  cluster.getState().build.cluster = 1;
+  delete cluster.getState().build.mines;
+  cluster.updateUI();
+  assert.equal(cluster.element('run-mines').hidden, false);
+  assert.match(cluster.element('run-mines').innerHTML, /0\/9/);
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  assert.match(css, /\.run-mines/);
+  assert.match(css, /\.run-zeros/);
+  assert.match(css, /\.run-wells/);
+  assert.match(css, /\.health-track i\.low/);
+});
+
+test('a charged hull shows its charge, and a fading charge is marked', () => {
+  const game = createGame();
+  game.chooseWeapon('gravity');
+  const enemy = visibleEnemy(game, 'drone', 200, 240);
+  game.applyGravity(enemy, 3);
+  assert.equal(game.chargedNow(enemy), true);
+  assert.equal(game.chargeFading(enemy), false);
+  enemy.chargeTimer = .4;
+  assert.equal(game.chargeFading(enemy), true);
+  assert.doesNotThrow(() => game.draw());
+});
+
+test('a live collapse well marks its pull, implosion, and core', () => {
+  const game = createGame(); game.chooseWeapon('gravity'); const state = game.getState(); state.spawnClock = 1e9;
+  state.build = { gravity: game.weapons.gravity.max, blast: 1, singularity: 1 };
+  game.openWell(240, 320);
+  assert.equal(state.wells.length, 1);
+  assert.equal(game.wellPullRange(), game.SINGULARITY_WELL_RADIUS * game.SINGULARITY_WELL_RANGE);
+  assert.ok(game.wellPullRange() > game.SINGULARITY_WELL_RADIUS);
+  assert.ok(game.SINGULARITY_WELL_CORE < game.SINGULARITY_WELL_RADIUS);
+  assert.doesNotThrow(() => game.draw());
+});
+
+test('the battle strip shows a live collapse well', () => {
+  const game = createGame();
+  game.chooseWeapon('gravity');
+  game.updateUI();
+  assert.equal(game.element('run-wells').hidden, true);
+  game.getState().build.singularity = 1;
+  game.updateUI();
+  assert.equal(game.element('run-wells').hidden, false);
+  assert.match(game.element('run-wells').innerHTML, /WELL/);
+  game.openWell(240, 280);
+  game.updateUI();
+  assert.match(game.element('run-wells').innerHTML, /2s/);
+});
+
+test('the battle strip shows the live frost field count', () => {
+  const game = createGame();
+  game.chooseWeapon('cryo');
+  game.updateUI();
+  assert.equal(game.element('run-zeros').hidden, true);
+  game.getState().build.absolute = 1;
+  game.getState().spawnClock = 1e9;
+  game.updateUI();
+  assert.equal(game.element('run-zeros').hidden, false);
+  assert.match(game.element('run-zeros').innerHTML, /0\/3/);
+  game.openZero(180, 320);
+  game.updateUI();
+  assert.match(game.element('run-zeros').innerHTML, /1\/3/);
+});
+
+test('the battle strip names live hangar doctrines on a free run', () => {
+  const game = createGame(19, { storage: {
+    'skyhold-survivor-hangar': JSON.stringify({
+      salvage: 0,
+      owned: { reroll: true, scavenger: true, secondWind: true },
+      equipped: { reroll: true, scavenger: true, secondWind: true }
+    })
+  } });
+  game.updateUI();
+  assert.equal(game.element('run-kit').hidden, true);
+  game.chooseWeapon('blaster');
+  game.updateUI();
+  assert.equal(game.element('run-kit').hidden, false);
+  assert.match(game.element('run-kit').textContent, /REROLL/);
+  assert.match(game.element('run-kit').textContent, /SCAVENGER/);
+  assert.match(game.element('run-kit').textContent, /WIND/);
+  game.damageBase(1000);
+  game.updateUI();
+  assert.match(game.element('run-kit').textContent, /WIND USED/);
+  const daily = createGame(19, { storage: {
+    'skyhold-survivor-hangar': JSON.stringify({
+      salvage: 0,
+      owned: { secondWind: true },
+      equipped: { secondWind: true }
+    })
+  } });
+  daily.armDaily();
+  daily.chooseWeapon('blaster');
+  daily.updateUI();
+  assert.equal(daily.element('run-kit').hidden, true);
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  assert.match(css, /\.run-kit/);
+});
+
+test('the offline shell refreshes stylesheet edits with the game code', () => {
+  const worker = fs.readFileSync(path.join(__dirname, 'sw.js'), 'utf8');
+  assert.match(worker, /js\|css\|webmanifest/);
+  assert.match(worker, /skyhold-v57/);
+});
+
+test('the ready overlay can scroll and marks the weapon picker', () => {
+  const game = createGame();
+  assert.equal(game.element('overlay').classList.contains('picking'), true);
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  assert.match(css, /\.overlay\{[^}]*overflow-y:auto/);
+  assert.doesNotMatch(css, /\.class-picker\{[^}]*max-height/);
+  game.chooseWeapon('blaster');
+  assert.equal(game.element('overlay').classList.contains('picking'), false);
+});
+
+test('pause keeps the field readable and kills stay on the battle strip', () => {
+  const game = createGame();
+  game.chooseWeapon('mines');
+  game.getState().kills = 7;
+  game.updateUI();
+  assert.equal(game.element('run-kills').textContent, '7');
+  game.togglePause();
+  assert.equal(game.isPaused(), true);
+  assert.equal(game.element('overlay').hidden, false);
+  assert.equal(game.element('overlay').classList.contains('paused-field'), true);
+  assert.match(game.element('overlay-note').textContent, /MINES/);
+  assert.match(game.element('overlay-note').textContent, /SEED /);
+  assert.match(game.element('overlay-note').textContent, /THREAT /);
+  assert.match(game.element('overlay-note').textContent, /INTEGRITY /);
+  assert.match(game.element('overlay-note').textContent, /ESC/);
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  assert.match(css, /\.overlay\.paused-field/);
+  assert.match(css, /\.overlay\.paused-field \.overlay-note/);
+  game.togglePause();
+  assert.equal(game.element('overlay').hidden, true);
+  assert.equal(game.element('overlay').classList.contains('paused-field'), false);
+});
+
+test('the threat clock counts down and hostiles stay on the battle strip', () => {
+  const game = createGame();
+  game.chooseWeapon('blaster');
+  game.getState().runTime = 12;
+  game.getState().enemies.length = 0;
+  visibleEnemy(game, 'drone', 200, 180);
+  game.updateUI();
+  assert.equal(game.threatEta(), 18);
+  assert.equal(game.element('threat').innerHTML, '∞<span> THREAT 1 · 18s</span>');
+  assert.equal(game.element('run-hostiles').textContent, '1/40');
+});
+
+test('the hostile readout shows the field cap and marks a full field', () => {
+  const game = createGame();
+  game.chooseWeapon('blaster');
+  const state = game.getState();
+  state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  game.updateUI();
+  assert.equal(game.hostilesLabel(), '0/40');
+  for (let i = 0; i < game.MAX_ALIVE; i++) visibleEnemy(game, 'drone', 80 + (i % 10) * 20, 120);
+  game.updateUI();
+  assert.equal(game.hostilesLabel(), '40/40 FULL');
+  assert.equal(game.element('run-hostiles').textContent, '40/40 FULL');
+  assert.equal(game.element('hostiles').textContent, '40/40 FULL ON FIELD');
+  game.spawnOne();
+  assert.equal(state.enemies.length, game.MAX_ALIVE);
+  assert.match(game.element('status').textContent, /field is full/);
+  game.element('status').textContent = 'waiting';
+  game.spawnOne();
+  assert.equal(game.element('status').textContent, 'waiting', 'a still-full field does not repeat the skip');
+  state.enemies[0].hp = 0;
+  game.spawnOne();
+  assert.equal(state.fieldFullNoted, false);
+  state.spawnClock = 0;
+  game.update(1 / 60);
+  assert.equal(state.enemies.filter(enemy => enemy.hp > 0).length, game.MAX_ALIVE);
+});
+
+test('restart asks twice before abandoning a live sortie', () => {
+  const game = createGame();
+  game.chooseWeapon('cryo');
+  assert.equal(game.requestRestart(), false);
+  assert.equal(game.getState().phase, 'combat');
+  assert.equal(game.element('restart').textContent, 'Confirm restart');
+  assert.equal(game.requestRestart(), true);
+  assert.equal(game.getState().phase, 'ready');
+  assert.equal(game.element('restart').textContent, 'Restart run ↻');
+});
+
+test('the battle footer toggles auto-fire with the sidebar control', () => {
+  const game = createGame();
+  assert.equal(game.element('auto-fire-toggle').textContent, 'Auto-fire on');
+  game.setAutoFire(false);
+  assert.equal(game.element('auto-fire').checked, false);
+  assert.equal(game.element('auto-fire-toggle').textContent, 'Auto-fire off');
+  const saved = JSON.parse(game.storage.get('skyhold-survivor-settings'));
+  assert.equal(saved.autoFire, false);
+});
+
+test('hold to fire shoots when auto-fire is off', () => {
+  const game = createGame();
+  game.updateUI();
+  assert.equal(game.element('manual-fire').hidden, true);
+  game.chooseWeapon('blaster');
+  game.setAutoFire(false);
+  game.getState().spawnClock = 1e9;
+  visibleEnemy(game, 'tank', 300, 300);
+  game.updateUI();
+  assert.equal(game.element('manual-fire').hidden, false);
+  game.update(1 / 60);
+  assert.equal(game.getState().bullets.length, 0);
+  game.element('manual-fire').listeners.pointerdown({ preventDefault() {}, pointerId: 1 });
+  if (game.element('manual-fire').listeners.pointerleave) game.element('manual-fire').listeners.pointerleave({ pointerId: 1 });
+  game.update(1 / 60);
+  assert.ok(game.getState().bullets.length >= 1);
+  game.element('manual-fire').listeners.pointerup({ preventDefault() {}, pointerId: 1 });
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  assert.match(css, /#manual-fire/);
+});
+
+test('hangar changes during a live sortie apply on the next run', () => {
+  const game = createGame(19, { storage: {
+    'skyhold-survivor-hangar': JSON.stringify({ salvage: 50, owned: { reroll: true }, equipped: {} })
+  } });
+  game.chooseWeapon('blaster');
+  assert.equal(game.toggleDoctrine('reroll'), true);
+  assert.match(game.element('status').textContent, /next sortie/);
+  assert.equal(game.getState().kit.reroll, false);
+  game.damageBase(1000);
+  game.reset();
+  game.chooseWeapon('blaster');
+  assert.equal(game.getState().kit.reroll, true);
+});
+
+test('the battle strip warns when the next threat brings a carrier or warden', () => {
+  const game = createGame();
+  game.chooseWeapon('orbit');
+  game.getState().threat = 3;
+  game.updateUI();
+  assert.equal(game.siegeHint(), 'CARRIER NEXT');
+  assert.equal(game.element('run-siege').textContent, 'CARRIER NEXT');
+  game.getState().threat = 7;
+  game.updateUI();
+  assert.equal(game.siegeHint(), 'WARDEN NEXT');
+  game.getState().threat = 4;
+  game.updateUI();
+  assert.equal(game.element('run-siege').textContent, '');
+  visibleEnemy(game, 'boss', 240, 160);
+  game.updateUI();
+  assert.equal(game.siegeHint(), 'CARRIER P1');
+  assert.equal(game.element('run-siege').textContent, 'CARRIER P1');
+  game.getState().enemies.length = 0;
+  visibleEnemy(game, 'warden', 240, 160);
+  game.updateUI();
+  assert.equal(game.element('run-siege').textContent, 'WARDEN P1');
+});
+
+test('pause and defeat keep the field visible and restart stays on the battlefield', () => {
+  const game = createGame();
+  game.chooseWeapon('mines');
+  assert.equal(game.element('restart-battle').textContent, 'Restart run ↻');
+  game.togglePause();
+  assert.equal(game.element('overlay-restart').hidden, false);
+  game.element('restart-battle').listeners.click();
+  assert.equal(game.getState().phase, 'combat');
+  assert.equal(game.element('restart-battle').textContent, 'Confirm restart');
+  game.damageBase(1000);
+  assert.equal(game.getState().phase, 'lost');
+  assert.equal(game.element('overlay').classList.contains('lost-field'), true);
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  assert.match(css, /\.overlay\.lost-field/);
+});
+
+test('a restart confirm expires, and a siege threat names the arrival', () => {
+  const game = createGame();
+  game.chooseWeapon('cryo');
+  assert.equal(game.requestRestart(), false);
+  assert.equal(game.element('restart-battle').textContent, 'Confirm restart');
+  game.tickRestartConfirm(3);
+  assert.equal(game.getState().phase, 'combat');
+  assert.equal(game.element('restart-battle').textContent, 'Restart run ↻');
+  assert.equal(game.requestRestart(), false);
+  const state = game.getState();
+  state.spawnClock = 1e9;
+  state.threat = 3;
+  state.runTime = 89.99;
+  game.update(.02);
+  assert.equal(state.threat, 4);
+  assert.match(game.element('banner').textContent, /CARRIER/);
+  assert.equal(game.element('run-siege').textContent, 'CARRIER P1');
+});
+
+test('the strip shows weapon rank, and leaks and low integrity reach the feed', () => {
+  const game = createGame();
+  game.chooseWeapon('blaster');
+  assert.equal(game.element('run-rank').textContent, 'BLASTER 1/5');
+  const state = game.getState();
+  state.spawnClock = 1e9;
+  state.health = 80;
+  visibleEnemy(game, 'drone', 200, 624);
+  game.update(1 / 60);
+  assert.equal(state.health, 73);
+  assert.match(game.element('status').textContent, /leaked for 7/);
+  assert.equal(game.element('hostiles').textContent, '0/40 ON FIELD');
+  assert.doesNotMatch(game.element('health').innerHTML, /LOW/);
+  game.damageBase(50);
+  assert.equal(state.health, 23);
+  assert.match(game.element('status').textContent, /integrity is low/i);
+  assert.match(game.element('banner').textContent, /INTEGRITY LOW/);
+  assert.match(game.element('health').innerHTML, /LOW/);
+  assert.equal(game.element('health-bar').classList.contains('low'), true);
+  visibleEnemy(game, 'drone', 200, 624);
+  game.update(1 / 60);
+  assert.equal(state.health, 16);
+  assert.match(game.element('status').textContent, /leaked for 7/);
+  assert.match(game.element('status').textContent, /integrity is low/i);
+});
+
+test('a hit shows the defender guard ring while invulnerable', () => {
+  const game = createGame(); game.chooseWeapon('blaster'); const state = game.getState(); state.spawnClock = 1e9;
+  assert.equal(game.guardedNow(), false);
+  visibleEnemy(game, 'drone', state.pilot.x, state.pilot.y);
+  game.update(1 / 60);
+  assert.equal(game.guardedNow(), true);
+  assert.doesNotThrow(() => game.draw());
+  state.enemies.length = 0;
+  for (let tick = 0; tick < 70; tick++) game.update(1 / 60);
+  assert.equal(game.guardedNow(), false);
+});
+
+test('a late pack names itself in the survival feed', () => {
+  const game = createGame(); game.chooseWeapon('blaster'); const state = game.getState();
+  state.threat = 12; state.enemies.length = 0;
+  let packed = false;
+  for (let attempt = 0; attempt < 80 && !packed; attempt++) {
+    state.enemies.length = 0;
+    game.spawnOne();
+    packed = state.enemies.length >= 2;
+  }
+  assert.equal(packed, true, 'a sparse late field eventually receives a pack');
+  assert.match(game.element('status').textContent, /pack entered the lane/);
+});
+
+test('contact, shots, and warden strikes name the integrity cost', () => {
+  const game = createGame();
+  game.chooseWeapon('blaster');
+  const state = game.getState();
+  state.spawnClock = 1e9;
+  const pilot = state.pilot;
+  visibleEnemy(game, 'drone', pilot.x, pilot.y);
+  game.update(1 / 60);
+  assert.equal(state.health, 97);
+  assert.match(game.element('status').textContent, /took 3 integrity/);
+  state.enemies.length = 0;
+  state.pilot.hitTimer = 0;
+  state.bullets.push({ x: pilot.x, y: pilot.y, vx: 0, vy: 0, enemy: true, radius: 6, color: '#ffd36a', life: 1, damage: 4 });
+  game.update(1 / 60);
+  assert.equal(state.health, 93);
+  assert.match(game.element('status').textContent, /shot cost 4 integrity/);
+  state.pilot.hitTimer = 0;
+  const warden = game.spawn('warden');
+  warden.x = warden.originX = 240; warden.y = 150;
+  warden.strike = { x: pilot.x, y: pilot.y, life: .01 };
+  game.update(1 / 60);
+  assert.equal(state.health, 85);
+  assert.match(game.element('status').textContent, /warden strike cost 8 integrity/);
+  state.enemies.length = 0;
+  state.health = 28;
+  game.updateUI();
+  state.pilot.hitTimer = 0;
+  state.bullets.push({ x: pilot.x, y: pilot.y, vx: 0, vy: 0, enemy: true, radius: 6, color: '#ffd36a', life: 1, damage: 4 });
+  game.update(1 / 60);
+  assert.equal(state.health, 24);
+  assert.match(game.element('status').textContent, /shot cost 4 integrity/);
+  assert.match(game.element('status').textContent, /integrity is low/i);
+});
+
+test('the last sortie is remembered and replayable from the ready screen', () => {
+  const first = createGame();
+  first.chooseWeapon('rad');
+  const seed = first.getState().seed;
+  first.reset();
+  assert.equal(first.element('overlay-replay').hidden, false);
+  assert.equal(first.element('overlay-replay').textContent, 'Replay last sortie');
+  const cards = first.element('class-picker').children;
+  const marked = cards.find(card => card.classList.contains('last'));
+  assert.equal(marked.dataset.weaponId, 'rad');
+  assert.match(marked.children[5].textContent, /LAST/);
+  const saved = JSON.parse(first.storage.get('skyhold-survivor-last'));
+  assert.equal(saved.weapon, 'rad');
+  assert.equal(saved.seed, seed);
+  const second = createGame(19, { storage: { 'skyhold-survivor-last': JSON.stringify(saved) } });
+  assert.equal(second.element('overlay-replay').hidden, false);
+  second.replayLast();
+  assert.equal(second.getState().phase, 'combat');
+  assert.equal(second.getState().weaponId, 'rad');
+  assert.equal(second.getState().seed, seed);
+});
+
+test('a level-up sheet can abandon the sortie after a confirm', () => {
+  const game = createGame();
+  game.chooseWeapon('blaster');
+  game.gainXP(18);
+  game.requestUpgrade();
+  assert.equal(game.getState().phase, 'upgrade');
+  assert.match(game.element('upgrade-description').textContent, /Blaster · rank 1\/5/);
+  assert.match(game.element('upgrade-description').textContent, /Integrity 100%/);
+  assert.match(game.element('upgrade-description').textContent, /Arc laser needs rank 5 and Phase rounds/);
+  assert.equal(game.element('upgrade-restart').textContent, 'Restart run ↻');
+  game.element('upgrade-restart').listeners.click();
+  assert.equal(game.getState().phase, 'upgrade');
+  assert.equal(game.element('upgrade-restart').textContent, 'Confirm restart');
+  game.element('upgrade-restart').listeners.click();
+  assert.equal(game.getState().phase, 'ready');
+});
+
+test('the build list names evolution needs, leaks get a chevron, and defeat names salvage', () => {
+  const game = createGame();
+  game.chooseWeapon('rad');
+  assert.match(game.element('loadout').children[1].textContent, /needs rank 5 and Phase rounds/);
+  game.getState().build.rad = 5;
+  game.renderLoadout();
+  assert.match(game.element('loadout').children[1].textContent, /needs Phase rounds/);
+  game.getState().build.pierce = 1;
+  game.renderLoadout();
+  game.updateUI();
+  assert.match(game.element('loadout').children[1].textContent, /Meltdown is ready/);
+  assert.equal(game.element('run-rank').textContent, 'RAD READY');
+  const near = visibleEnemy(game, 'drone', 200, 590);
+  const far = visibleEnemy(game, 'drone', 200, 200);
+  assert.equal(game.leakingSoon(near), true);
+  assert.equal(game.leakingSoon(far), false);
+  const entering = visibleEnemy(game, 'drone', 200, -40);
+  assert.equal(game.enteringSoon(entering), true);
+  assert.equal(game.enteringSoon(far), false);
+  const tank = visibleEnemy(game, 'tank', 180, 560);
+  tank.breach = 'windup';
+  const lancer = visibleEnemy(game, 'lancer', 260, 300);
+  lancer.diving = 'windup';
+  assert.equal(game.breachingNow(tank), false);
+  assert.equal(game.divingNow(lancer), false);
+  tank.breach = true;
+  lancer.diving = true;
+  assert.equal(game.breachingNow(tank), true);
+  assert.equal(game.divingNow(lancer), true);
+  assert.equal(game.breachingNow(far), false);
+  assert.equal(game.divingNow(far), false);
+  const splitter = visibleEnemy(game, 'splitter', 300, 240);
+  assert.equal(game.splittingSoon(splitter), false);
+  splitter.hp = splitter.maxHp * .4;
+  assert.equal(game.splittingSoon(splitter), true);
+  assert.equal(game.splittingSoon(far), false);
+  const elite = visibleEnemy(game, 'drone', 160, 200); elite.elite = true;
+  assert.equal(game.eliteNow(elite), true);
+  assert.equal(game.eliteNow(far), false);
+  const carrier = visibleEnemy(game, 'boss', 240, 160);
+  carrier.summoned = true;
+  assert.equal(game.escortedNow(carrier), true);
+  assert.equal(game.wardenNow(carrier), false);
+  assert.equal(game.lateSiegeNow(carrier), false);
+  carrier.phase = 3;
+  assert.equal(game.lateSiegeNow(carrier), true);
+  const incomingWarden = game.spawn('warden');
+  incomingWarden.x = incomingWarden.originX = 180;
+  assert.equal(game.enteringSoon(incomingWarden), true);
+  assert.equal(game.wardenNow(incomingWarden), true);
+  incomingWarden.phase = 3;
+  assert.equal(game.lateSiegeNow(incomingWarden), true);
+  game.getState().build.pierce = 2;
+  game.renderLoadout();
+  assert.equal(game.currentPassiveHint('pierce'), 'Passes through 2 enemies.');
+  assert.match(game.element('loadout').children.map(child => child.textContent).join(' '), /Passes through 2 enemies/);
+  assert.doesNotThrow(() => game.draw());
+  game.getState().score = 180;
+  game.getState().threat = 5;
+  const gained = game.salvageFor({ score: 180, threat: 5, evolved: false });
+  game.damageBase(1000);
+  assert.match(game.element('overlay-note').textContent, /RAD/);
+  assert.match(game.element('overlay-note').textContent, /INTEGRITY /);
+  assert.match(game.element('overlay-note').textContent, new RegExp('SALVAGE \\+' + gained));
+});
+
+test('history marks an evolved sortie, and a damaged carrier shows its phase', () => {
+  const game = createGame();
+  game.chooseWeapon('blaster');
+  game.getState().build.arc = 1;
+  delete game.getState().build.blaster;
+  game.updateUI();
+  assert.equal(game.element('run-rank').textContent, 'ARC LASER EVO');
+  game.damageBase(1000);
+  assert.match(game.element('history').children[0].children[0].textContent, /EVOLVED/);
+  const siege = createGame();
+  siege.chooseWeapon('orbit');
+  siege.getState().spawnClock = 1e9;
+  const boss = visibleEnemy(siege, 'boss', 240, 160);
+  boss.hp = boss.maxHp * .5;
+  boss.attackClock = 3;
+  siege.update(1 / 60);
+  siege.updateUI();
+  assert.equal(siege.element('run-siege').textContent, 'CARRIER P2');
+});
+
+test('taking the last evolution gate names that the evolution is ready', () => {
+  const game = createGame();
+  game.chooseWeapon('blaster');
+  const state = game.getState();
+  state.build.blaster = 5;
+  state.phase = 'upgrade';
+  state.choices = ['pierce'];
+  state.xp = 0;
+  game.chooseUpgrade('pierce');
+  assert.equal(state.build.pierce, 1);
+  assert.match(game.element('status').textContent, /Arc laser is ready/);
+});
+
+test('a weapon level-up card names the next rank', () => {
+  const blaster = createGame();
+  blaster.chooseWeapon('blaster');
+  blaster.getState().phase = 'upgrade';
+  blaster.getState().choices = ['blaster', 'pierce', 'repair'];
+  blaster.renderUpgradeChoices();
+  const blasterCard = blaster.element('upgrade-choices').children.find(card => card.dataset.upgrade === 'blaster');
+  assert.match(blasterCard.children[3].textContent, /Next rank fires 1×2/);
+  const pierceCard = blaster.element('upgrade-choices').children.find(card => card.dataset.upgrade === 'pierce');
+  assert.match(pierceCard.children[3].textContent, /Next rank passes through 1 enemy/);
+  const mines = createGame();
+  mines.chooseWeapon('mines');
+  mines.getState().build.mines = 3;
+  mines.getState().phase = 'upgrade';
+  mines.getState().choices = ['mines', 'blast', 'repair'];
+  mines.renderUpgradeChoices();
+  const minesCard = mines.element('upgrade-choices').children.find(card => card.dataset.upgrade === 'mines');
+  assert.match(minesCard.children[3].textContent, /Next rank drops 2 charges per cycle · cap 6/);
+  const blastCard = mines.element('upgrade-choices').children.find(card => card.dataset.upgrade === 'blast');
+  assert.match(blastCard.children[3].textContent, /Next rank widens the blast by 12 px/);
+  const orbit = createGame();
+  orbit.chooseWeapon('orbit');
+  orbit.getState().phase = 'upgrade';
+  orbit.getState().choices = ['orbit', 'pierce', 'repair'];
+  orbit.renderUpgradeChoices();
+  const orbitCard = orbit.element('upgrade-choices').children.find(card => card.dataset.upgrade === 'orbit');
+  assert.match(orbitCard.children[3].textContent, /Next rank keeps 2 rocks in orbit/);
+  const orbitPierce = orbit.element('upgrade-choices').children.find(card => card.dataset.upgrade === 'pierce');
+  assert.match(orbitPierce.children[3].textContent, /Next rank shortens rock contact to 0.21s/);
+});
+
+test('a level-up sheet leaves the frozen field readable', () => {
+  const game = createGame();
+  game.chooseWeapon('blaster');
+  game.gainXP(18);
+  game.requestUpgrade();
+  assert.equal(game.getState().phase, 'upgrade');
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  assert.match(css, /\.upgrade-modal\{[^}]*background:#050a1666/);
+  assert.match(css, /\.upgrade-sheet\{[^}]*background:#0b1327e6/);
+  assert.doesNotMatch(css, /\.upgrade-modal\{[^}]*backdrop-filter/);
+});
+
+test('a share link opens the named seed or daily field and the URL stays shareable', () => {
+  const seeded = createGame(19, { search: '?seed=CAFEBABE&weapon=CRYO' });
+  assert.equal(seeded.getState().phase, 'combat');
+  assert.equal(seeded.getState().weaponId, 'cryo');
+  assert.equal(seeded.formatSeed(seeded.getState().seed), 'CAFEBABE');
+  assert.equal(seeded.location.search, '?seed=CAFEBABE&weapon=cryo');
+  assert.match(seeded.copyCurrentSeed(), /weapon=cryo/);
+  const seedOnly = createGame(19, { search: '?seed=CAFEBABE' });
+  assert.equal(seedOnly.getState().phase, 'ready');
+  assert.equal(seedOnly.element('seed-input').value, 'CAFEBABE');
+  const unknown = createGame(19, { search: '?seed=CAFEBABE&weapon=laser' });
+  assert.equal(unknown.getState().phase, 'ready');
+  assert.equal(unknown.getState().weaponId, null);
+  const daily = createGame(19, { search: '?daily=1' });
+  assert.equal(daily.element('seed-input').value, 'DAILY');
+  assert.match(daily.element('seed-note').textContent, /RESETS IN/);
+  daily.chooseWeapon('blaster');
+  assert.equal(daily.getState().mode, 'daily');
+  assert.equal(daily.location.search, '?daily=1&weapon=blaster');
+  const dailyWeapon = createGame(19, { search: '?daily=1&weapon=mines' });
+  assert.equal(dailyWeapon.getState().phase, 'combat');
+  assert.equal(dailyWeapon.getState().weaponId, 'mines');
+  assert.equal(dailyWeapon.getState().mode, 'daily');
+  assert.equal(dailyWeapon.location.search, '?daily=1&weapon=mines');
+  dailyWeapon.updateUI();
+  assert.match(dailyWeapon.element('run-seed').textContent, /^DAILY [0-9A-F]{8} · (\d+h )?\d+m$/);
 });
