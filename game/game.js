@@ -145,7 +145,7 @@
   const evolutions = {
     arc: {
       name: 'Arc laser', icon: '⚡', tag: 'ARC', max: 1, interval: .2, from: 'blaster', requires: 'pierce',
-      description: 'Replaces your blaster with a continuous beam that pierces every enemy along the aim line, sweeping five times a second.',
+      description: 'Replaces your blaster with a continuous beam that pierces every enemy along the aim line, sweeping five times a second. It tracks a siege hull while one is on the field, and the beam grows with threat so a carrier can be burned down before it leaks.',
       ready: () => evolutionReady('arc', 'blaster', 'pierce'),
       fire(weapon, target) {
         if (weapon.cooldown > 1e-9 || !target) return;
@@ -380,9 +380,12 @@
   const nextLevelXP = level => 18 + (level - 1) * 12;
   const weaponDamage = () => 40;
   const fireInterval = () => 1;
-  // The Arc laser ticks five times a second, so its per-tick damage is scaled down to land
-  // in the same band as the other weapons while paying for its piercing line.
-  const arcDamage = () => weaponDamage() * .5;
+  // Hull HP and the Arc laser share this curve. Carrier speed does not, so a beam that
+  // stayed at the old half-shot tick could chip a siege hull and still watch it leak.
+  const hullScale = () => 1 + (Math.max(1, (state && state.threat) || 1) - 1) * .22;
+  // One blaster shot per tick, five ticks a second, scaled with threat so a focused beam
+  // can burn a carrier down well before it reaches the outpost.
+  const arcDamage = () => weaponDamage() * hullScale();
   const ARC_INTERVAL = .2, ARC_RANGE = 620, ARC_HALF_WIDTH = 12;
   const orbitDamage = () => (weaponDamage() * .9 + (weaponRank('orbit') - 1) * 12) * (rank('twin') > 0 ? 1.25 : 1);
   // The locked weapon is the run's only weapon; an owned evolution replaces it.
@@ -432,9 +435,12 @@
     state = { phase: 'ready', weaponId: null, health: 100, score: 0, kills: 0, level: 1, xp: 0, build: {},
       enemies: [], bullets: [], mines: [], burns: [], wells: [], zeros: [], particles: [], effects: [], spawnClock: .6,
       pendingShards: [], hitStop: 0, shake: 0, seed: 0, mode: 'free', day: '', logged: false,
-      kit: {}, rerolls: 0, secondWind: false,
+      kit: {}, rerolls: 0, secondWind: false, feed: [], eliteNoted: false,
+      packNoted: false, shedNoted: false, shatterNoted: false, zeroNoted: false,
+      zeroBurstNoted: false, wellNoted: false, wellImplodeNoted: false,
+      mineCapNoted: false, zeroCapNoted: false, wardenMissNoted: false, fieldFullNoted: false,
       pilot: { x: 240, y: 545, hitTimer: 0, angle: -Math.PI / 2, vx: 0, vy: 0 },
-      weapons: [], runTime: 0, threat: 1, choices: [], integrityWarned: false, fieldFullNoted: false };
+      weapons: [], runTime: 0, threat: 1, choices: [], integrityWarned: false };
     paused = false; keys.clear(); pointer = null; manualHold = false; restartArmed = false; restartConfirm = 0;
     replayArmed = null; replayConfirm = 0;
     pendingSeed = null; pendingMode = 'free';
@@ -712,11 +718,11 @@
   }
   function copyCurrentSeed() {
     const seed = seedToCopy();
-    if (!seed) { message('No seed to copy yet.'); renderRunHud(); return ''; }
+    if (!seed) { uiNote('No seed to copy yet.'); renderRunHud(); return ''; }
     const text = shareLink() || seed;
     const clipboard = typeof navigator !== 'undefined' && navigator.clipboard;
     if (clipboard && typeof clipboard.writeText === 'function') clipboard.writeText(text).catch(() => {});
-    message(text === seed ? 'Copied seed ' + seed + '.' : 'Copied share link for seed ' + seed + '.');
+    uiNote(text === seed ? 'Copied seed ' + seed + '.' : 'Copied share link for seed ' + seed + '.');
     if ($('copy-seed')) {
       $('copy-seed').textContent = 'Copied';
       clearTimeout(copyFlashTimer);
@@ -753,7 +759,7 @@
       pendingMode = 'free'; pendingSeed = null;
       if ($('seed-input')) $('seed-input').value = '';
       renderSeedPanel(); writeShareUrl(); renderHangar();
-      message('Daily run cancelled. Leave the seed blank for a new field.');
+      uiNote('Daily run cancelled. Leave the seed blank for a new field.');
       return;
     }
     pendingMode = 'daily'; pendingSeed = dailySeed();
@@ -761,7 +767,7 @@
     renderSeedPanel();
     writeShareUrl();
     renderHangar();
-    message('Daily run armed. Pick a weapon to fly today\'s field.');
+    uiNote('Daily run armed. Pick a weapon to fly today\'s field.');
   }
   function lockPendingSeed() {
     if (pendingSeed != null) return;
@@ -778,7 +784,43 @@
     state.weaponId = id; state.build[id] = 1;
     hideWeaponPicker(); beginRun();
   }
-  function message(text) { $('status').textContent = text; }
+  // The live line stays in #status. Earlier notes stay on the feed so a later event cannot
+  // hide a leak, a strike, or a named identity beat that just happened.
+  const FEED_LIMIT = 5;
+  function renderFeed() {
+    const list = $('feed-log');
+    if (!list) return;
+    const notes = ((state && state.feed) || []);
+    // A UI note can occupy the live line without becoming a combat entry. In that case
+    // the last combat note stays in the log instead of disappearing behind Copy or Restart.
+    const live = $('status') ? $('status').textContent : '';
+    const previous = notes[0] === live ? notes.slice(1) : notes;
+    list.replaceChildren();
+    for (const line of previous) {
+      const item = document.createElement('li');
+      item.textContent = line;
+      list.append(item);
+    }
+    list.hidden = previous.length === 0;
+  }
+  function message(text, options = {}) {
+    $('status').textContent = text;
+    if (!state) return;
+    if (!Array.isArray(state.feed)) state.feed = [];
+    if (text && options.log !== false) {
+      state.feed.unshift(text);
+      if (state.feed.length > FEED_LIMIT) state.feed.length = FEED_LIMIT;
+    }
+    renderFeed();
+  }
+  function uiNote(text) { message(text, { log: false }); }
+  // Frequent repeats teach once, then stay quiet so leak and strike notes remain readable.
+  function noteOnce(flag, text) {
+    if (!state || state[flag] || state.phase !== 'combat') return false;
+    state[flag] = true;
+    message(text);
+    return true;
+  }
   function integrityHitNote(text) {
     message(state.health <= 30 ? text + ' Base integrity is low.' : text);
   }
@@ -902,7 +944,7 @@
       return bullets + ' round' + (bullets === 1 ? '' : 's') + ' per cycle · bursts × parallel; ' + note;
     }
     return ({
-      arc: 'arc laser · pierces every enemy in the aim line, 5 ticks per second',
+      arc: 'arc laser · pierces every enemy in the aim line, 5 ticks per second, tracks a siege hull, grows with threat',
       orbit: 'asteroid belt · ' + orbitRockCount() + ' rock' + (orbitRockCount() === 1 ? '' : 's') + ' in orbit, contact damage, no aiming',
       twin: 'planetary ring · ' + orbitRockCount() + ' rocks, faster spin, harder contact',
       mines: 'mine layer · ' + (mineRank() >= 4 ? '2 charges' : '1 charge') + ' per drop · live '
@@ -1159,28 +1201,26 @@
   }
   function hostilesLabel() {
     const alive = aliveCount();
+    // Spawn ticks wait at the cap, but carriers, escorts, and splitter shards can still enter.
+    if (alive > MAX_ALIVE) return alive + '/' + MAX_ALIVE + ' OVER';
     return alive + '/' + MAX_ALIVE + (alive >= MAX_ALIVE ? ' FULL' : '');
   }
   function spawnOne() {
     state.spawnClock = spawnDelay(state.threat);
     if (aliveCount() >= MAX_ALIVE) {
-      if (state.phase === 'combat' && !state.fieldFullNoted) {
-        state.fieldFullNoted = true;
-        message('The field is full. New hostiles wait until a slot frees.');
-      }
+      noteOnce('fieldFullNoted', 'The field is full. New hostiles wait until a slot frees.');
       return;
     }
-    state.fieldFullNoted = false;
     spawn(spawnType(state.threat));
     // Packs start after the 300s checkpoint and only while the field still has room, so a
     // late run gains bodies without pinning the alive cap on every tick.
     if (state.threat >= LATE_THREAT && aliveCount() < PACK_ROOM && spawnRng() < PACK_CHANCE) {
       spawn(spawnType(state.threat));
-      if (state.phase === 'combat') message('A pack entered the lane.');
+      noteOnce('packNoted', 'A pack entered the lane.');
     }
   }
-  function spawn(type, at) {
-    const scale = 1 + (state.threat - 1) * .22;
+  function spawn(type, at, options = {}) {
+    const scale = hullScale();
     const warden = type === 'warden';
     const data = {
       drone: { hp: 46 * scale, speed: 31 + state.threat * 2.2, radius: 13, xp: 5, damage: 7, color: '#ef829b' },
@@ -1205,10 +1245,23 @@
       telegraph: 0, diving: false, breach: false, phase: 1, summoned: false, strike: null };
     // Elites keep the drone silhouette and only arrive once the early curve is behind us.
     // The extra roll is gated so threat-1 spawns consume the same random stream as before.
-    if (type === 'drone' && state.threat >= 8 && spawnRng() < .14) {
-      enemy.elite = true; enemy.hp *= 1.55; enemy.maxHp = enemy.hp; enemy.xp += 3; enemy.damage += 2; enemy.radius += 2;
+    // Escorts keep the ordinary drone hull. The elite roll still runs so a carrier call
+    // does not shift the seeded spawn stream, but an escort is never promoted.
+    if (type === 'drone' && state.threat >= 8) {
+      const eliteRoll = spawnRng() < .14;
+      if (eliteRoll && !options.escort) {
+        enemy.elite = true; enemy.hp *= 1.55; enemy.maxHp = enemy.hp; enemy.xp += 3; enemy.damage += 2; enemy.radius += 2;
+      }
     }
+    if (options.escort) enemy.escort = true;
+    if (type === 'shard') enemy.shed = SHARD_SHED_LIFE;
     state.enemies.push(enemy);
+    // The first elite of a run names itself. Later elites keep the ticks and ring without
+    // flooding the feed, because they share the drone silhouette.
+    if (enemy.elite && state.phase === 'combat' && !state.eliteNoted) {
+      state.eliteNoted = true;
+      message('An elite drone entered the lane.');
+    }
     return enemy;
   }
   function flushShards() {
@@ -1252,7 +1305,7 @@
             if (state.phase === 'combat') integrityHitNote('A warden strike cost 8 integrity.');
           } else {
             burst(enemy.strike.x, enemy.strike.y, '#ff8f5a', 10);
-            if (state.phase === 'combat') message('The warden strike missed.');
+            noteOnce('wardenMissNoted', 'The warden strike missed.');
           }
           enemy.strike = null; enemy.attackClock = phase === 1 ? 2.4 : phase === 2 ? 1.9 : 1.5;
         }
@@ -1266,8 +1319,8 @@
     // Escorts are the carrier's phase-2 call, so a packed field still lets them in.
     if (phase >= 2 && !enemy.summoned) {
       enemy.summoned = true;
-      spawn('drone', { x: clamp(enemy.x - 36, 40, W - 40), y: enemy.y + 28 });
-      spawn('drone', { x: clamp(enemy.x + 36, 40, W - 40), y: enemy.y + 28 });
+      spawn('drone', { x: clamp(enemy.x - 36, 40, W - 40), y: enemy.y + 28 }, { escort: true });
+      spawn('drone', { x: clamp(enemy.x + 36, 40, W - 40), y: enemy.y + 28 }, { escort: true });
       message('The carrier called two escorts.');
     }
     enemy.attackClock -= dt;
@@ -1280,13 +1333,21 @@
     for (const spread of spreads) fireHostile(enemy.x, enemy.y + 25, angle + spread, speed, phase === 3 ? 5 : 4);
     enemy.attackClock = phase === 1 ? 2.3 : phase === 2 ? 1.7 : 1.35;
   }
+  const BASE_LINE = 623, LEAK_WARN_Y = 560, LEAK_WARN_SECONDS = 1.6, SHARD_SHED_LIFE = .55;
   function aimTarget() {
-    return state.enemies.reduce((nearest, enemy) => enemy.hp > 0 && enemy.y >= 0 && enemy.y < 623 &&
+    return state.enemies.reduce((nearest, enemy) => enemy.hp > 0 && enemy.y >= 0 && enemy.y < BASE_LINE &&
       (!nearest || distance(state.pilot, enemy) < distance(state.pilot, nearest)) ? enemy : nearest, null);
   }
-  const BASE_LINE = 623, LEAK_WARN_Y = 560;
+  function leakPace(enemy) {
+    return enemy.breach === true ? 1.85 : enemy.diving === 'windup' ? .35 : 1;
+  }
   function leakingSoon(enemy) {
-    return !!(enemy && enemy.hp > 0 && enemy.y >= LEAK_WARN_Y && enemy.y < BASE_LINE);
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0 && enemy.y < BASE_LINE)) return false;
+    // Slow hulls still warn once they cross the old line. Fast hulls warn earlier, when
+    // the remaining time to the outpost is short enough that a late read would miss them.
+    if (enemy.y >= LEAK_WARN_Y) return true;
+    const speed = advanceSpeed(enemy) * leakPace(enemy);
+    return (BASE_LINE - enemy.y) / Math.max(1, speed) <= LEAK_WARN_SECONDS;
   }
   function enteringSoon(enemy) {
     return !!(enemy && enemy.hp > 0 && enemy.y < 0);
@@ -1300,8 +1361,14 @@
   function splittingSoon(enemy) {
     return !!(enemy && enemy.hp > 0 && enemy.type === 'splitter' && enemy.hp <= enemy.maxHp * .45);
   }
+  function shedNow(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.type === 'shard' && enemy.shed > 0);
+  }
   function escortedNow(enemy) {
     return !!(enemy && enemy.hp > 0 && enemy.type === 'boss' && enemy.role !== 'warden' && enemy.summoned === true);
+  }
+  function escortHullNow(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.escort);
   }
   function wardenNow(enemy) {
     return !!(enemy && enemy.hp > 0 && enemy.type === 'boss' && enemy.role === 'warden');
@@ -1367,11 +1434,24 @@
     }
     return best;
   }
-  // Aim is weapon-aware: Rad wants whoever is about to leak through; everything else wants
-  // the nearest visible threat. The reticle follows the same choice.
+  // A siege hull is the leak that ends a run. Prefer the one closest to the outpost so
+  // the Arc laser keeps burning the carrier after escorts or trash step nearer.
+  function siegeAimTarget() {
+    let best = null;
+    for (const enemy of state.enemies) {
+      if (enemy.hp <= 0 || enemy.type !== 'boss' || enemy.y < 0 || enemy.y >= BASE_LINE) continue;
+      if (!best || enemy.y > best.y) best = enemy;
+    }
+    return best;
+  }
+  // Aim is weapon-aware: Rad wants whoever is about to leak through; the Arc laser locks
+  // a siege hull when one is visible; everything else wants the nearest visible threat.
+  // The reticle follows the same choice.
   function weaponTarget() {
     const id = state.phase === 'ready' ? null : activeWeaponId();
-    return id === 'rad' || id === 'meltdown' ? radAimTarget() : aimTarget();
+    if (id === 'rad' || id === 'meltdown') return radAimTarget();
+    if (id === 'arc') return siegeAimTarget() || aimTarget();
+    return aimTarget();
   }
   // Area weapons ignore aim; the reticle and facing only move for aimed weapons.
   const weaponAims = id => !['orbit', 'twin'].includes(id);
@@ -1550,7 +1630,7 @@
     enemy.frozen = false; enemy.chill = 0; enemy.cryoStacks = 0; enemy.cryoFreezeStacks = 0;
     burst(enemy.x, enemy.y, '#a6ceff', 20); sfx('shatter', 880, .08, 'triangle', .02);
     state.score += 30;
-    if (state.phase === 'combat') message('A frozen hull shattered.');
+    noteOnce('shatterNoted', 'A frozen hull shattered.');
     return lethal;
   }
   // A frost field is a timed world entity, like a collapse well: effects decay in a
@@ -1558,13 +1638,13 @@
   // clears it with the rest of the run.
   function openZero(x, y) {
     if (state.zeros.length >= ZERO_CAP) {
-      if (state.phase === 'combat') message('The frost field cap is full. That crawl planted no new field.');
+      noteOnce('zeroCapNoted', 'The frost field cap is full. That crawl planted no new field.');
       return;
     }
     state.zeros.push({ x, y, radius: ZERO_RADIUS, life: ZERO_LIFE, maxLife: ZERO_LIFE, clock: ZERO_PULSE });
     state.effects.push({ x, y, radius: ZERO_RADIUS, life: .4, cryo: true });
     sfx('zero', 220, .14, 'sine', .01);
-    if (state.phase === 'combat') message('A frost field opened.');
+    noteOnce('zeroNoted', 'A frost field opened.');
   }
   // Stacks only. hit(0) is the execute check, and only a crawler can be ready for it,
   // so a warm body inside the field gains slow and nothing else.
@@ -1598,7 +1678,7 @@
       state.effects.push({ x: zero.x, y: zero.y, radius: zero.radius, life: .4, cryo: true });
       burst(zero.x, zero.y, '#e6faff', 18);
       sfx('shatter', 520, .12, 'triangle', .016);
-      if (state.phase === 'combat') message('A frost field burst.');
+      noteOnce('zeroBurstNoted', 'A frost field burst.');
       chillInZero(zero, ZERO_BURST_STACKS);
     }
   }
@@ -1648,7 +1728,7 @@
       maxLife: SINGULARITY_WELL_LIFE, swallowed: new Set() });
     state.effects.push({ x, y, radius: SINGULARITY_WELL_RADIUS, life: .4, well: true });
     sfx('ui', 120, .2, 'sine', .02);
-    if (state.phase === 'combat') message('A collapse well opened.');
+    noteOnce('wellNoted', 'A collapse well opened.');
   }
   // While the well is alive it hauls every live body in on the sqrt falloff, harder and
   // wider than the ordinary magnet, and saturates the bodies it reaches so the crush loop
@@ -1684,7 +1764,7 @@
       state.effects.push({ x: well.x, y: well.y, radius: well.radius, life: .4, well: true });
       burst(well.x, well.y, '#c3a9ff', 24);
       sfx('ui', 90, .25, 'sawtooth', .03);
-      if (state.phase === 'combat') message('The collapse well imploded.');
+      noteOnce('wellImplodeNoted', 'The collapse well imploded.');
       // One radius pass, falling off with distance and scaled by the volume it swallowed,
       // so a full pile is cleared rather than nudged.
       const crush = SINGULARITY_WELL_DAMAGE * (1 + well.swallowed.size / SINGULARITY_WELL_CROWD);
@@ -1897,7 +1977,7 @@
   function dropMine(mine) {
     if (state.mines.length >= mineCap()) {
       detonateMine(state.mines[0]);
-      if (!mine.sub) message('The oldest charge detonated to stay under the cap.');
+      if (!mine.sub) noteOnce('mineCapNoted', 'The oldest charge detonated to stay under the cap.');
     }
     state.mines.push(mine);
   }
@@ -1987,7 +2067,7 @@
     state.effects.push({ x: enemy.x, y: enemy.y, life: .8, xp: enemy.xp });
     if (enemy.type === 'splitter') {
       state.pendingShards.push({ x: clamp(enemy.x - 16, 24, W - 24), y: enemy.y }, { x: clamp(enemy.x + 16, 24, W - 24), y: enemy.y });
-      if (state.phase === 'combat') message('A splitter shed two shards.');
+      noteOnce('shedNoted', 'A splitter shed two shards.');
     }
     if (motionOn()) {
       state.hitStop = Math.max(state.hitStop, enemy.type === 'boss' ? HIT_STOP_BOSS : HIT_STOP_KILL);
@@ -2116,7 +2196,7 @@
     if (liveSortie() && !sameReplay(entry)) {
       replayArmed = entry;
       replayConfirm = RESTART_CONFIRM;
-      message('Tap that sortie again to abandon this run.');
+      uiNote('Tap that sortie again to abandon this run.');
       renderHistory();
       return false;
     }
@@ -2168,7 +2248,7 @@
     hangar.equipped[id] = true;
     saveHangar(); renderHangar();
     const live = state.phase === 'combat' || state.phase === 'upgrade';
-    message(data.name + (live ? ' unlocked. It applies on the next sortie.' : ' unlocked and equipped.'));
+    uiNote(data.name + (live ? ' unlocked. It applies on the next sortie.' : ' unlocked and equipped.'));
     return true;
   }
   function toggleDoctrine(id) {
@@ -2176,7 +2256,7 @@
     hangar.equipped[id] = !hangar.equipped[id];
     saveHangar(); renderHangar();
     if (state.phase === 'combat' || state.phase === 'upgrade') {
-      message('Hangar changes apply on the next sortie.');
+      uiNote('Hangar changes apply on the next sortie.');
     }
     return true;
   }
@@ -2311,6 +2391,7 @@
       enemy.time += dt;
       enemy.flash = Math.max(0, enemy.flash - dt);
       enemy.orbitClock = Math.max(0, (enemy.orbitClock || 0) - dt);
+      enemy.shed = Math.max(0, (enemy.shed || 0) - dt);
       const pace = enemy.breach === true ? 1.85 : enemy.diving === 'windup' ? .35 : 1;
       enemy.y += enemy.speed * pace * chillSpeedFactor(enemy) * dt;
       // Collision velocity is written by resolveGravityCollisions; non-gravity runs leave
@@ -2349,7 +2430,7 @@
         integrityHitNote('The defender took 3 integrity.');
         hit(enemy, 30); burst(pilot.x, pilot.y, '#65e5dd', 12);
       }
-      if (enemy.hp > 0 && enemy.y > 623) {
+      if (enemy.hp > 0 && enemy.y > BASE_LINE) {
         enemy.hp = 0; damageBase(enemy.damage);
         if (state.phase !== 'combat') return;
         integrityHitNote('A hostile leaked for ' + enemy.damage + ' integrity.');
@@ -2486,6 +2567,12 @@
       ctx.beginPath(); ctx.moveTo(0, 8); ctx.lineTo(-7, -5); ctx.lineTo(7, -5); ctx.closePath(); ctx.fill();
       ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.moveTo(-3, 1); ctx.lineTo(3, 1); ctx.stroke();
+      if (shedNow(enemy)) {
+        // A dashed ring marks a just-shed shard so leftover debris reads in a crowded pile.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 6, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
     } else {
       const r = enemy.radius;
       ctx.beginPath(); ctx.moveTo(0, r + 4); ctx.lineTo(-r - 5, -r + 3); ctx.lineTo(-5, -r / 2); ctx.lineTo(0, -r); ctx.lineTo(5, -r / 2); ctx.lineTo(r + 5, -r + 3); ctx.closePath(); ctx.fill();
@@ -2504,6 +2591,12 @@
         ctx.moveTo(0, -enemy.radius - 8); ctx.lineTo(0, -enemy.radius - 2);
         ctx.moveTo(0, enemy.radius + 2); ctx.lineTo(0, enemy.radius + 8);
         ctx.stroke();
+      }
+      if (escortHullNow(enemy)) {
+        // Side bars mark a carrier escort so it does not read as ordinary trash.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+        ctx.strokeRect(-enemy.radius - 8, -4, 4, 8);
+        ctx.strokeRect(enemy.radius + 4, -4, 4, 8);
       }
     }
     // Wind-up marks use a dashed ring and a chevron, so a telegraph is readable without hue.
@@ -2702,6 +2795,7 @@
       if (oldestChargeNow(mine)) drawOldestCharge(mine);
     }
     for (const enemy of state.enemies) {
+      if (enemy.hp <= 0) continue;
       if (enteringSoon(enemy)) {
         const markX = clamp(enemy.x, 16, W - 16);
         ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = enemy.type === 'boss' ? 2 : 1.5;
@@ -2861,6 +2955,10 @@
     }
     ctx.globalAlpha = 1; ctx.lineWidth = 1;
     roundedRect(32, 622, 416, 46, 6, '#132c39');
+    // Dashed line marks the lip a hull crosses when it leaks through the outpost.
+    ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
+    ctx.beginPath(); ctx.moveTo(32, BASE_LINE); ctx.lineTo(448, BASE_LINE); ctx.stroke();
+    ctx.setLineDash([]);
     ctx.fillStyle = state.health <= 30 ? '#ff687e90' : '#65e5dd90'; ctx.fillRect(38, 622, 404, 3);
     for (let x = 44; x < 437; x += 24) roundedRect(x, 634, 16, 9, 2, '#65e5dd22');
     ctx.fillStyle = '#9eb9c6'; ctx.font = '8px system-ui'; ctx.fillText('S K Y H O L D   /   L A S T   O U T P O S T', 240, 659);
@@ -3059,7 +3157,7 @@
       restartArmed = true;
       restartConfirm = RESTART_CONFIRM;
       renderRestartUI();
-      message('Tap restart again to abandon this sortie.');
+      uiNote('Tap restart again to abandon this sortie.');
       return false;
     }
     reset();

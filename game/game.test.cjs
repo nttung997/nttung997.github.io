@@ -127,7 +127,7 @@ function createGame(initialSeed = 19, options = {}) {
       openWell, updateWells, wellPullRange, SINGULARITY_WELL_EVERY, SINGULARITY_WELL_LIFE, SINGULARITY_WELL_RADIUS, SINGULARITY_WELL_CORE, SINGULARITY_WELL_RANGE,
       openZero, updateZeros, ZERO_RADIUS, ZERO_LIFE, ZERO_PULSE, ZERO_PULSE_STACKS, ZERO_BURST_STACKS, ZERO_CAP,
       weapons, WEAPON_IDS, evolutions, EVOLUTION_IDS, upgradeData, chooseWeapon, activeWeaponId, weaponRank,
-      fireVolley, fireRounds, radDps, radRisk, radAimTarget, radStacks, radDpsPerStack, blasterTarget, weaponTarget,
+      fireVolley, fireRounds, radDps, radRisk, radAimTarget, radStacks, radDpsPerStack, blasterTarget, weaponTarget, arcDamage, hullScale,
       weaponAims, dropMine, detonateMine, mineDamage, mineRadius, mineRank, mineCap, mineFuse, fuseNow, armedBlastNow, oldestChargeNow,
       mineBlastRadius, mineAt, updateMines, MINE_RANKS, MINE_ARM, MINE_CAP, MINE_CAP_MAXED, MINE_ROLL_CAP,
       CLUSTER_SUBS, CLUSTER_RADIUS_FRACTION,
@@ -144,7 +144,7 @@ function createGame(initialSeed = 19, options = {}) {
       formatSeed, parseSeed, dailySeed, todayStamp, armDaily, replayLast, replayEntry, weaponRecord,
       buyDoctrine, toggleDoctrine, rerollChoices, doctrines, salvageFor,
       onGameKeyDown, copyCurrentSeed, seedToCopy, weaponSlotFromCode,
-      threatEta, requestRestart, setAutoFire, setManualHold, siegeHint, tickRestartConfirm, leakingSoon, enteringSoon, breachingNow, divingNow, splittingSoon, escortedNow, wardenNow, lateSiegeNow, eliteNow, guardedNow, chargedNow, chargeFading, chargeCappedNow, pullingNow, gravityPullRange, gravitySplashRadius, gravityBurstNow, volatileSplashRadius, volatileBurstNow, chilledNow, meltdownVentNow, radCappedNow, arcCorridorNow, ARC_HALF_WIDTH, hostilesLabel, MAX_ALIVE, currentPassiveHint, renderLoadout,
+      threatEta, requestRestart, setAutoFire, setManualHold, siegeHint, tickRestartConfirm, leakingSoon, enteringSoon, breachingNow, divingNow, splittingSoon, shedNow, escortedNow, escortHullNow, wardenNow, lateSiegeNow, eliteNow, guardedNow, chargedNow, chargeFading, chargeCappedNow, pullingNow, gravityPullRange, gravitySplashRadius, gravityBurstNow, volatileSplashRadius, volatileBurstNow, chilledNow, meltdownVentNow, radCappedNow, arcCorridorNow, ARC_HALF_WIDTH, hostilesLabel, MAX_ALIVE, FEED_LIMIT, currentPassiveHint, renderLoadout,
       renderUpgradeChoices, nextRankHint,
       getHistory: () => history, getRecords: () => records, getLastRun: () => lastRun, getHangar: () => hangar };
     reset();
@@ -461,6 +461,7 @@ test('a run locks exactly one weapon with its own cooldown', () => {
 test('dropping past the mine cap detonates the oldest charge and names it', () => {
   const game = createGame(); game.chooseWeapon('mines'); const state = game.getState();
   state.enemies.length = 0; state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
   for (let i = 0; i < game.mineCap(); i++) {
     game.dropMine({ x: 120 + i, y: 400, vx: 0, vy: 0, radius: 80, damage: 20, arm: 0, sub: false });
   }
@@ -469,6 +470,12 @@ test('dropping past the mine cap detonates the oldest charge and names it', () =
   assert.equal(state.mines.length, game.mineCap());
   assert.equal(state.mines.includes(oldest), false);
   assert.match(game.element('status').textContent, /oldest charge detonated/);
+  visibleEnemy(game, 'drone', 200, 624);
+  game.update(1 / 60);
+  assert.match(game.element('status').textContent, /leaked for/);
+  game.dropMine({ x: 310, y: 430, vx: 0, vy: 0, radius: 80, damage: 20, arm: 0, sub: false });
+  assert.equal(state.mines.length, game.mineCap());
+  assert.match(game.element('status').textContent, /leaked for/, 'a later overflow does not hide the leak');
   assert.equal(game.oldestChargeNow(state.mines[0]), true);
   assert.equal(game.oldestChargeNow(state.mines[1]), false);
   assert.doesNotThrow(() => game.draw());
@@ -999,6 +1006,47 @@ test('arc laser damages every enemy along the aim line and nothing beside it', (
   assert.equal(aligned.hp, hpBefore);
 });
 
+test('arc laser tracks a siege hull and burns it down before it can leak', () => {
+  const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
+  state.build = { blaster: game.weapons.blaster.max, pierce: 1 };
+  game.gainXP(18); game.requestUpgrade(); state.choices = ['arc']; game.chooseUpgrade('arc');
+  game.element('auto-fire').checked = true;
+  state.threat = 4; state.enemies.length = 0;
+  const carrier = visibleEnemy(game, 'boss', 240, 80);
+  const nearer = visibleEnemy(game, 'drone', 240, 400);
+  nearer.speed = 0;
+  assert.equal(game.weaponTarget(), carrier, 'the beam stays on the carrier even when a drone is nearer');
+  assert.ok(game.arcDamage() > 40 * .5, 'the beam is stronger than the old half-shot tick');
+  assert.equal(game.arcDamage(), 40 * game.hullScale(), 'the beam grows with the same curve as hull HP');
+  const startHp = carrier.hp;
+  let elapsed = 0;
+  while (carrier.hp > 0 && carrier.y <= 623 && elapsed < 40) {
+    game.update(1 / 60); elapsed += 1 / 60;
+  }
+  assert.ok(carrier.hp <= 0, 'the Arc laser kills the carrier');
+  assert.ok(carrier.y < 623, 'the carrier dies before it leaks');
+  assert.ok(elapsed < 30, 'a focused beam finishes the first carrier with time to spare');
+  assert.ok(startHp > 5000, 'the first carrier still has its scaled hull');
+});
+
+test('arc laser grows with threat so a later warden can still be burned down', () => {
+  const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
+  state.build = { blaster: game.weapons.blaster.max, pierce: 1 };
+  game.gainXP(18); game.requestUpgrade(); state.choices = ['arc']; game.chooseUpgrade('arc');
+  game.element('auto-fire').checked = true;
+  state.threat = 1; const early = game.arcDamage();
+  state.threat = 8; state.enemies.length = 0;
+  assert.ok(game.arcDamage() > early, 'the beam grows with the same curve as hull HP');
+  const warden = game.spawn('warden');
+  warden.x = warden.originX = 240; warden.y = 60;
+  let elapsed = 0;
+  while (warden.hp > 0 && warden.y <= 623 && elapsed < 55) {
+    game.update(1 / 60); elapsed += 1 / 60;
+  }
+  assert.ok(warden.hp <= 0, 'the Arc laser kills the warden');
+  assert.ok(warden.y < 623, 'the warden dies before it leaks');
+});
+
 test('singularity reports its own evolved pull in the stats panel', () => {
   const game = createGame(); game.chooseWeapon('gravity'); const state = game.getState();
   state.spawnClock = 1e9;
@@ -1291,6 +1339,7 @@ test('a crawl plants a frost field and base cryo plants none', () => {
   const warm = visibleEnemy(plain, 'drone', 240, 300);
   while (!warm.frozen) plain.applyChill(warm, 1);
   assert.equal(plainState.zeros.length, 0, 'base Cryo plants no field');
+  assert.doesNotMatch(plain.element('status').textContent, /frost field opened/);
 
   const game = createGame(); game.chooseWeapon('cryo'); const state = game.getState();
   state.spawnClock = 1e9; state.enemies.length = 0;
@@ -1304,7 +1353,14 @@ test('a crawl plants a frost field and base cryo plants none', () => {
   assert.equal(state.zeros[0].radius, game.ZERO_RADIUS);
   assert.equal(state.zeros[0].life, game.ZERO_LIFE);
   assert.ok(state.enemies.filter(enemy => enemy.frozen).length > game.ZERO_CAP, 'later crawls still crawl without a field');
-  assert.match(game.element('status').textContent, /frost field cap is full/);
+  game.element('auto-fire').checked = false;
+  visibleEnemy(game, 'drone', 200, 624);
+  game.update(1 / 60);
+  assert.match(game.element('status').textContent, /leaked for/);
+  const extra = visibleEnemy(game, 'drone', 240, 180);
+  while (!extra.frozen) game.applyChill(extra, 1);
+  assert.equal(state.zeros.length, game.ZERO_CAP);
+  assert.match(game.element('status').textContent, /leaked for/, 'a later frost-cap block does not hide the leak');
 });
 
 test('a frost field pulses stacks, and the expiry burst shatters and chains', () => {
@@ -1348,6 +1404,12 @@ test('a frost field pulses stacks, and the expiry burst shatters and chains', ()
   assert.equal(state.zeros[0].life, game.ZERO_LIFE);
   assert.equal(state.zeros[0].x, plantedAt.x);
   assert.equal(state.zeros[0].y, plantedAt.y);
+  state.enemies.length = 0; state.zeros.length = 0;
+  game.openZero(240, 320);
+  state.zeros[0].life = 1e-4;
+  game.update(1 / 60);
+  assert.equal(state.zeroBurstNoted, true, 'the first burst names itself');
+  assert.match((state.feed || []).join(' | '), /frost field burst/);
 });
 
 test('a frost field without absolute zero expires without chilling, and restart clears it', () => {
@@ -2005,7 +2067,11 @@ test('a splitter kill releases shards and a tank telegraphs its breach', () => {
   const splitter = visibleEnemy(game, 'splitter', 240, 220);
   game.hit(splitter, 1e9);
   game.update(1 / 60);
-  assert.equal(state.enemies.filter(enemy => enemy.type === 'shard').length, 2);
+  const shards = state.enemies.filter(enemy => enemy.type === 'shard');
+  assert.equal(shards.length, 2);
+  assert.equal(game.shedNow(shards[0]), true, 'a newly shed shard flashes a ring');
+  shards[0].shed = 0;
+  assert.equal(game.shedNow(shards[0]), false);
   assert.match(game.element('status').textContent, /shed two shards/);
   state.enemies.length = 0;
   for (let i = 0; i < 39; i++) visibleEnemy(game, 'drone', 80 + (i % 10) * 20, 120);
@@ -2025,6 +2091,7 @@ test('a damaged carrier changes phase and summons escorts', () => {
   const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
   game.element('auto-fire').checked = false;
   state.enemies.length = 0;
+  state.threat = 8;
   const boss = visibleEnemy(game, 'boss', 240, 160);
   boss.hp = boss.maxHp * .5; boss.attackClock = 3;
   game.update(1 / 60);
@@ -2033,7 +2100,10 @@ test('a damaged carrier changes phase and summons escorts', () => {
   assert.equal(game.escortedNow(boss), true);
   assert.match(game.element('banner').textContent, /CARRIER PHASE 2/);
   assert.match(game.element('status').textContent, /called two escorts/);
-  assert.ok(state.enemies.filter(enemy => enemy.type === 'drone').length >= 2);
+  const escorts = state.enemies.filter(enemy => enemy.type === 'drone');
+  assert.ok(escorts.length >= 2);
+  assert.equal(escorts.every(enemy => game.escortHullNow(enemy)), true, 'called escorts keep a hull mark');
+  assert.equal(escorts.some(enemy => enemy.elite), false, 'an escort stays an ordinary drone');
   boss.hp = boss.maxHp * .2; boss.attackClock = 3;
   game.update(1 / 60);
   assert.equal(boss.phase, 3);
@@ -2053,6 +2123,7 @@ test('a damaged carrier changes phase and summons escorts', () => {
 
 test('every eighth threat brings a warden that marks a strike', () => {
   const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
   state.threat = 7; state.runTime = 209.99; state.enemies.length = 0;
   game.update(.02);
   assert.equal(state.threat, 8);
@@ -2065,6 +2136,14 @@ test('every eighth threat brings a warden that marks a strike', () => {
   game.update(1 / 60);
   assert.equal(warden.strike, null);
   assert.match(game.element('status').textContent, /warden strike missed/);
+  visibleEnemy(game, 'drone', 200, 624);
+  game.update(1 / 60);
+  assert.match(game.element('status').textContent, /leaked for/);
+  warden.attackClock = 0;
+  game.update(1 / 60);
+  warden.strike.x = 40; warden.strike.y = 90; warden.strike.life = .01;
+  game.update(1 / 60);
+  assert.match(game.element('status').textContent, /leaked for/, 'a later miss does not hide the leak');
   warden.hp = warden.maxHp * .5;
   game.update(1 / 60);
   assert.equal(warden.phase, 2);
@@ -2522,8 +2601,10 @@ test('the battle strip names live hangar doctrines on a free run', () => {
 
 test('the offline shell refreshes stylesheet edits with the game code', () => {
   const worker = fs.readFileSync(path.join(__dirname, 'sw.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
   assert.match(worker, /js\|css\|webmanifest/);
-  assert.match(worker, /skyhold-v57/);
+  assert.match(worker, /skyhold-v67/);
+  assert.match(css, /\.run-hud\{[^}]*flex-wrap:wrap/);
 });
 
 test('the ready overlay can scroll and marks the weapon picker', () => {
@@ -2585,18 +2666,29 @@ test('the hostile readout shows the field cap and marks a full field', () => {
   assert.equal(game.hostilesLabel(), '40/40 FULL');
   assert.equal(game.element('run-hostiles').textContent, '40/40 FULL');
   assert.equal(game.element('hostiles').textContent, '40/40 FULL ON FIELD');
+  game.spawn('boss');
+  game.updateUI();
+  assert.equal(game.hostilesLabel(), '41/40 OVER');
+  assert.equal(game.element('run-hostiles').textContent, '41/40 OVER');
+  assert.equal(game.element('hostiles').textContent, '41/40 OVER ON FIELD');
+  state.enemies.pop();
   game.spawnOne();
   assert.equal(state.enemies.length, game.MAX_ALIVE);
   assert.match(game.element('status').textContent, /field is full/);
   game.element('status').textContent = 'waiting';
   game.spawnOne();
   assert.equal(game.element('status').textContent, 'waiting', 'a still-full field does not repeat the skip');
+  visibleEnemy(game, 'drone', 200, 624);
+  game.update(1 / 60);
+  assert.match(game.element('status').textContent, /leaked for/);
   state.enemies[0].hp = 0;
   game.spawnOne();
-  assert.equal(state.fieldFullNoted, false);
+  assert.equal(state.fieldFullNoted, true, 'the first full field stays named for the run');
+  assert.match(game.element('status').textContent, /leaked for/, 'a later full field does not hide the leak');
   state.spawnClock = 0;
   game.update(1 / 60);
   assert.equal(state.enemies.filter(enemy => enemy.hp > 0).length, game.MAX_ALIVE);
+  assert.match(game.element('status').textContent, /leaked for/);
 });
 
 test('restart asks twice before abandoning a live sortie', () => {
@@ -2753,7 +2845,7 @@ test('a hit shows the defender guard ring while invulnerable', () => {
 
 test('a late pack names itself in the survival feed', () => {
   const game = createGame(); game.chooseWeapon('blaster'); const state = game.getState();
-  state.threat = 12; state.enemies.length = 0;
+  state.threat = 12; state.enemies.length = 0; state.eliteNoted = true; state.spawnClock = 1e9;
   let packed = false;
   for (let attempt = 0; attempt < 80 && !packed; attempt++) {
     state.enemies.length = 0;
@@ -2762,6 +2854,17 @@ test('a late pack names itself in the survival feed', () => {
   }
   assert.equal(packed, true, 'a sparse late field eventually receives a pack');
   assert.match(game.element('status').textContent, /pack entered the lane/);
+  visibleEnemy(game, 'drone', 200, 624);
+  game.update(1 / 60);
+  assert.match(game.element('status').textContent, /leaked for 7/);
+  let laterPack = false;
+  for (let attempt = 0; attempt < 80 && !laterPack; attempt++) {
+    state.enemies.length = 0;
+    game.spawnOne();
+    laterPack = state.enemies.length >= 2;
+  }
+  assert.equal(laterPack, true, 'later packs still arrive');
+  assert.match(game.element('status').textContent, /leaked for 7/, 'a later pack does not hide the leak');
 });
 
 test('contact, shots, and warden strikes name the integrity cost', () => {
@@ -2853,6 +2956,10 @@ test('the build list names evolution needs, leaks get a chevron, and defeat name
   const far = visibleEnemy(game, 'drone', 200, 200);
   assert.equal(game.leakingSoon(near), true);
   assert.equal(game.leakingSoon(far), false);
+  const runner = visibleEnemy(game, 'runner', 220, 540);
+  const slowTank = visibleEnemy(game, 'tank', 180, 540);
+  assert.equal(game.leakingSoon(runner), true, 'a fast runner warns before the slow line');
+  assert.equal(game.leakingSoon(slowTank), false, 'a slow tank still waits for the old line');
   const entering = visibleEnemy(game, 'drone', 200, -40);
   assert.equal(game.enteringSoon(entering), true);
   assert.equal(game.enteringSoon(far), false);
@@ -2977,6 +3084,78 @@ test('a level-up sheet leaves the frozen field readable', () => {
   assert.match(css, /\.upgrade-modal\{[^}]*background:#050a1666/);
   assert.match(css, /\.upgrade-sheet\{[^}]*background:#0b1327e6/);
   assert.doesNotMatch(css, /\.upgrade-modal\{[^}]*backdrop-filter/);
+});
+
+test('the field manual groups play notes into scannable sections', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  assert.match(html, /class="manual"/);
+  assert.match(html, /<h3>Play<\/h3>/);
+  assert.match(html, /<h3>Tells<\/h3>/);
+  assert.match(html, /<h3>Feed<\/h3>/);
+  assert.match(html, /marks OVER/);
+  assert.match(css, /\.controls \.manual h3/);
+});
+
+test('the first elite drone names itself in the feed', () => {
+  const game = createGame();
+  game.chooseWeapon('blaster');
+  const state = game.getState();
+  state.threat = 8;
+  state.spawnClock = 1e9;
+  state.enemies.length = 0;
+  let elite = null;
+  for (let i = 0; i < 80 && !elite; i++) {
+    const enemy = game.spawn('drone');
+    if (enemy.elite) elite = enemy;
+  }
+  assert.ok(elite, 'threat 8 can roll an elite drone');
+  assert.match(game.element('status').textContent, /elite drone/i);
+  const named = game.element('status').textContent;
+  let later = 0;
+  for (let i = 0; i < 120; i++) {
+    if (game.spawn('drone').elite) later++;
+  }
+  assert.ok(later > 0, 'later elites still arrive');
+  assert.equal(game.element('status').textContent, named, 'later elites stay quiet');
+  game.reset();
+  assert.equal(game.getState().eliteNoted, false);
+});
+
+test('the survival feed keeps earlier notes after a later event', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  assert.match(html, /id="feed-log"/);
+  assert.match(css, /\.feed-log/);
+  const game = createGame();
+  game.chooseWeapon('blaster');
+  const state = game.getState();
+  state.spawnClock = 1e9;
+  state.health = 80;
+  visibleEnemy(game, 'drone', 200, 624);
+  game.update(1 / 60);
+  assert.match(game.element('status').textContent, /leaked for 7/);
+  const splitter = visibleEnemy(game, 'splitter', 180, 300);
+  game.hit(splitter, splitter.hp);
+  assert.match(game.element('status').textContent, /shed two shards/);
+  const earlier = (game.element('feed-log').children || []).map(item => item.textContent).join(' | ');
+  assert.match(earlier, /leaked for 7/);
+  assert.equal(game.element('feed-log').hidden, false);
+  game.copyCurrentSeed();
+  assert.match(game.element('status').textContent, /Copied share link/);
+  const afterCopy = (game.element('feed-log').children || []).map(item => item.textContent).join(' | ');
+  assert.match(afterCopy, /shed two shards/);
+  assert.match(afterCopy, /leaked for 7/);
+  assert.doesNotMatch(state.feed.join(' | '), /Copied share link/);
+  for (let i = 0; i < game.FEED_LIMIT + 2; i++) {
+    visibleEnemy(game, 'drone', 200, 624);
+    game.update(1 / 60);
+  }
+  assert.equal(state.feed.length, game.FEED_LIMIT, 'the feed stays capped');
+  assert.equal(game.element('feed-log').children.length, game.FEED_LIMIT - 1);
+  game.reset();
+  assert.equal(game.getState().feed.length, 1);
+  assert.equal(game.element('feed-log').hidden, true);
 });
 
 test('a share link opens the named seed or daily field and the URL stays shareable', () => {
