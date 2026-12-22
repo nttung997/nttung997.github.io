@@ -53,6 +53,13 @@
     blast: { name: 'Volatile rounds', icon: '◈', max: 3, description: 'Projectiles explode on impact and asteroid-belt rocks detonate on contact. Each rank increases the blast radius. Exclusive with Phase rounds.' },
     repair: { name: 'Emergency repair', icon: '+', max: Infinity, description: 'Restore 35 base integrity immediately, up to 100.' }
   };
+  const oppositeRounds = { pierce: 'blast', blast: 'pierce' };
+  const OVERDRIVE_SECONDS = 12, OVERDRIVE_RATE = 1.5;
+  // These spend a level without adding a permanent rank to the build.
+  const levelActions = {
+    refit: { name: 'Refit rounds', icon: '⇄' },
+    overdrive: { name: 'Overdrive', icon: '»' }
+  };
   // `interval` is seconds between activations; `fire` mutates the world. Rank scaling is
   // read through weaponRank(), which treats an unranked weapon as rank 1 and lets an
   // evolved weapon inherit its base's maxed rank. Evolutions have the same shape and
@@ -145,7 +152,7 @@
   const evolutions = {
     arc: {
       name: 'Arc laser', icon: '⚡', tag: 'ARC', max: 1, interval: .2, from: 'blaster', requires: 'pierce',
-      description: 'Replaces your blaster with a continuous beam that pierces every enemy along the aim line, sweeping five times a second. It tracks a siege hull while one is on the field, and the beam grows with threat so a carrier can be burned down before it leaks.',
+      description: 'Replaces your blaster with a beam that pierces every enemy along the aim line. It tracks siege hulls, grows with threat and fires five times a second before Overdrive.',
       ready: () => evolutionReady('arc', 'blaster', 'pierce'),
       fire(weapon, target) {
         if (weapon.cooldown > 1e-9 || !target) return;
@@ -207,7 +214,8 @@
     }
   };
   const EVOLUTION_IDS = Object.keys(evolutions);
-  const upgradeData = id => upgrades[id] || weapons[id] || evolutions[id];
+  const evolutionIdFor = weapon => EVOLUTION_IDS.find(id => evolutions[id].from === weapon);
+  const upgradeData = id => upgrades[id] || weapons[id] || evolutions[id] || levelActions[id];
   const keys = new Set();
   let state, paused = false, pointer = null, last = 0, elapsed = 0, bannerTimer, copyFlashTimer;
   let manualHold = false;
@@ -226,7 +234,7 @@
   const SPAWN_SALT = 0x9e3779b9, OFFER_SALT = 0x85ebca6b;
   const SECOND_WIND_HEALTH = 10;
   const doctrines = {
-    reroll: { name: 'Choice reroll', icon: '↻', cost: 50, description: 'Once per run, redraw the three level-up offers.' },
+    reroll: { name: 'Choice reroll', icon: '↻', cost: 50, description: 'Once per run, redraw offers when another upgrade is available.' },
     scavenger: { name: 'Scavenger', icon: '✧', cost: 80, description: 'Kills grant extra XP. Daily runs leave this in the hangar.' },
     secondWind: { name: 'Second wind', icon: '✚', cost: 120, description: 'Once per run, a lethal leak leaves 10 integrity.' }
   };
@@ -334,13 +342,14 @@
     if (!saved || typeof saved !== 'object' || !weapons[saved.weapon]) return null;
     const seed = Number(saved.seed);
     if (!Number.isFinite(seed)) return null;
-    return { seed: seed >>> 0, mode: saved.mode === 'daily' ? 'daily' : saved.mode === 'seeded' ? 'seeded' : 'free', weapon: saved.weapon, day: saved.day || '' };
+    return { seed: seed >>> 0, mode: saved.mode === 'daily' ? 'daily' : saved.mode === 'seeded' ? 'seeded' : 'free',
+      weapon: saved.weapon, day: saved.day || '', score: saved.score };
   }
   function saveLastRun() {
     if (lastRun) writeJson(LAST_KEY, lastRun);
   }
   lastRun = loadLastRun();
-  let history = loadHistory();
+  let sorties = loadHistory();
   let records = loadRecords();
   function weaponRecord(id) {
     const saved = records.weapons[id] || {};
@@ -434,23 +443,21 @@
     if (state && (state.phase === 'combat' || state.phase === 'upgrade')) recordRun();
     state = { phase: 'ready', weaponId: null, health: 100, score: 0, kills: 0, level: 1, xp: 0, build: {},
       enemies: [], bullets: [], mines: [], burns: [], wells: [], zeros: [], particles: [], effects: [], spawnClock: .6,
-      pendingShards: [], hitStop: 0, shake: 0, seed: 0, mode: 'free', day: '', logged: false,
+      pendingShards: [], hitStop: 0, shake: 0, seed: null, mode: 'free', day: '', logged: false,
+      replayScore: null, losses: { leak: 0, contact: 0, shot: 0, strike: 0 },
       kit: {}, rerolls: 0, secondWind: false, feed: [], eliteNoted: false,
       packNoted: false, shedNoted: false, shatterNoted: false, zeroNoted: false,
       zeroBurstNoted: false, wellNoted: false, wellImplodeNoted: false,
       mineCapNoted: false, zeroCapNoted: false, wardenMissNoted: false, fieldFullNoted: false,
       pilot: { x: 240, y: 545, hitTimer: 0, angle: -Math.PI / 2, vx: 0, vy: 0 },
-      weapons: [], runTime: 0, threat: 1, choices: [], integrityWarned: false };
+      weapons: [], runTime: 0, threat: 1, choices: [], overdrive: 0, integrityWarned: false };
     paused = false; keys.clear(); pointer = null; manualHold = false; restartArmed = false; restartConfirm = 0;
     replayArmed = null; replayConfirm = 0;
     pendingSeed = null; pendingMode = 'free';
     if ($('seed-input')) $('seed-input').value = '';
     if (!shareBooted) { shareBooted = true; applyShareUrl(); }
-    else writeShareUrl();
     armRunRng(freshSeed(), 'free', '');
     clearTimeout(bannerTimer); $('banner').classList.remove('visible');
-    clearTimeout(copyFlashTimer);
-    if ($('copy-seed')) $('copy-seed').textContent = 'Copy link';
     $('auto-fire').checked = autoFire; closeUpgrade();
     overlay('ONE PILOT. SIX WEAPONS.', 'Choose your<br>weapon.',
       'Your weapon aims and fires automatically. Pick one of six — tap a card or press 1–6. Each card names the passive that weapon pairs with to evolve. It stays locked until you restart. Dodge, earn XP, rank it up, and evolve it. Keep the base alive.',
@@ -480,6 +487,9 @@
     $('overlay-kicker').textContent = kicker; $('overlay-title').innerHTML = title;
     $('overlay-text').textContent = text; $('overlay-action').innerHTML = action + ' <span>→</span>';
     $('overlay-note').textContent = note; $('overlay').hidden = false;
+    $('overlay').scrollTop = 0;
+    $('damage-report').hidden = true;
+    $('replay-result').hidden = true;
     setOverlayMode('');
     if ($('overlay-replay')) $('overlay-replay').hidden = true;
     if ($('overlay-restart')) $('overlay-restart').hidden = true;
@@ -496,7 +506,7 @@
       const name = document.createElement('strong'); name.textContent = data.name;
       const tag = document.createElement('span'); tag.className = 'class-tag'; tag.textContent = data.tag;
       const description = document.createElement('span'); description.className = 'class-description';
-      const evoId = EVOLUTION_IDS.find(key => evolutions[key].from === id);
+      const evoId = evolutionIdFor(id);
       const pair = evoId ? upgrades[evolutions[evoId].requires] : null;
       description.textContent = (data.blurb || data.description) + (pair ? ' Pairs with ' + pair.name + '.' : '');
       const record = weaponRecord(id);
@@ -559,17 +569,15 @@
     return typed ? parseSeed(typed) : null;
   }
   function visibleSeedLabel() {
-    const resetIn = (state.mode === 'daily' || pendingMode === 'daily') ? dailyResetLabel() : '';
-    const suffix = resetIn ? ' · ' + resetIn : '';
-    if (state.seed) return (state.mode === 'daily' ? 'DAILY ' : 'SEED ') + formatSeed(state.seed) + (state.mode === 'daily' ? suffix : '');
-    if (pendingMode === 'daily') return 'DAILY ' + formatSeed(dailySeed()) + suffix;
-    const parsed = typedSeed();
-    return parsed == null ? 'SEED —' : 'SEED ' + formatSeed(parsed);
+    const seed = seedToCopy();
+    if (state.mode !== 'daily' && pendingMode !== 'daily') return 'SEED ' + (seed || '—');
+    const expired = state.day && state.day !== todayStamp();
+    return 'DAILY ' + seed + ' · ' + (expired ? state.day : dailyResetLabel());
   }
   function sortieNote() {
     const id = state.weaponId ? activeWeaponId() : null;
     const name = id ? String(upgradeData(id).name || id).toUpperCase() : '';
-    const seed = (state.mode === 'daily' ? 'DAILY ' : 'SEED ') + formatSeed(state.seed || runSeed);
+    const seed = (state.mode === 'daily' ? 'DAILY ' : 'SEED ') + formatSeed(state.seed);
     return [name, seed, 'THREAT ' + (state.threat || 1), 'INTEGRITY ' + Math.ceil(state.health) + '%'].filter(Boolean).join(' · ');
   }
   function shareParams() {
@@ -586,18 +594,27 @@
     } catch { return {}; }
     return params;
   }
-  function writeShareUrl() {
-    if (typeof history === 'undefined' || typeof history.replaceState !== 'function' || typeof location === 'undefined') return;
-    let search = '';
-    if (state.mode === 'daily' || pendingMode === 'daily') search = '?daily=1';
-    else {
-      const typed = typedSeed();
-      const seed = state.seed || typed;
-      if (seed) search = '?seed=' + formatSeed(seed);
-    }
+  // Build from the field, not the address bar: replaceState can be unavailable
+  // and a daily sortie can outlive the UTC date it started on.
+  function shareQuery() {
+    const seed = seedToCopy();
+    if (!seed) return '';
+    const daily = pendingMode === 'daily' || (state.mode === 'daily' && state.day === todayStamp());
     const weapon = state.weaponId || shareWeapon;
-    if (weapon && WEAPON_IDS.includes(weapon)) search += (search ? '&' : '?') + 'weapon=' + weapon;
-    history.replaceState(null, '', (location.pathname || './') + search);
+    return (daily ? '?daily=1' : '?seed=' + seed) + (weapon ? '&weapon=' + weapon : '');
+  }
+  let copyAttempt = 0, currentQuery = null;
+  function writeShareUrl() {
+    const query = shareQuery();
+    if (query === currentQuery) return;
+    currentQuery = query;
+    copyAttempt++;
+    clearTimeout(copyFlashTimer);
+    restoreCopyLabel();
+    $('share-fallback').hidden = true;
+    if (typeof location === 'undefined' || location.protocol === 'file:' || typeof history === 'undefined') return;
+    if (location.search === query) return;
+    try { history.replaceState(null, '', location.pathname + query); } catch { /* Copy still works without history access. */ }
   }
   function applyShareUrl() {
     const params = shareParams();
@@ -610,11 +627,8 @@
     renderSeedPanel();
   }
   function shareLink() {
-    writeShareUrl();
-    const seed = seedToCopy();
-    if (!seed) return '';
-    if (typeof location === 'undefined') return seed;
-    return (location.pathname || './') + (location.search || ('?seed=' + seed));
+    if (typeof location === 'undefined' || !location.origin || location.origin === 'null') return seedToCopy();
+    return location.origin + location.pathname + shareQuery();
   }
   function dailyResetLabel() {
     if (typeof Date !== 'function') return '';
@@ -626,7 +640,7 @@
     return hours ? hours + 'h ' + remain + 'm' : remain + 'm';
   }
   function seedToCopy() {
-    if (state.seed) return formatSeed(state.seed);
+    if (state.seed != null) return formatSeed(state.seed);
     if (pendingMode === 'daily') return formatSeed(dailySeed());
     const parsed = typedSeed();
     return parsed == null ? '' : formatSeed(parsed);
@@ -662,12 +676,17 @@
     if ($('run-rank')) {
       const id = state.weaponId;
       const evolved = !!(id && EVOLUTION_IDS.some(evoId => rank(evoId) > 0));
-      const evoId = id && EVOLUTION_IDS.find(key => evolutions[key].from === id);
+      const evoId = id && evolutionIdFor(id);
       const evo = evoId ? evolutions[evoId] : null;
       const ready = !!(evo && evolutionReady(evoId, id, evo.requires));
       const shown = id ? upgradeData(evolved ? activeWeaponId() : id) : null;
       const name = shown && shown.name ? String(shown.name).toUpperCase() + ' ' : '';
       $('run-rank').textContent = !id ? '—' : name + (evolved ? 'EVO' : ready ? 'READY' : rank(id) + '/' + weapons[id].max);
+    }
+    const boost = $('run-overdrive');
+    if (boost) {
+      boost.hidden = state.overdrive <= 0 || state.phase === 'lost';
+      if (!boost.hidden) boost.textContent = 'OVERDRIVE ×' + OVERDRIVE_RATE + ' · ' + Math.ceil(state.overdrive) + 's';
     }
     if ($('run-time')) $('run-time').textContent = formatTime(state.runTime || 0);
     if ($('run-siege')) {
@@ -716,16 +735,27 @@
   function restoreCopyLabel() {
     if ($('copy-seed')) $('copy-seed').textContent = 'Copy link';
   }
-  function copyCurrentSeed() {
+  async function copyCurrentSeed() {
     const seed = seedToCopy();
     if (!seed) { uiNote('No seed to copy yet.'); renderRunHud(); return ''; }
-    const text = shareLink() || seed;
-    const clipboard = typeof navigator !== 'undefined' && navigator.clipboard;
-    if (clipboard && typeof clipboard.writeText === 'function') clipboard.writeText(text).catch(() => {});
+    const text = shareLink(), attempt = ++copyAttempt;
+    const fallback = $('share-fallback');
+    clearTimeout(copyFlashTimer);
+    restoreCopyLabel();
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      if (attempt !== copyAttempt) return '';
+      fallback.value = text;
+      fallback.hidden = false;
+      uiNote('Clipboard unavailable. Select and copy the ' + (text === seed ? 'seed' : 'link') + ' in the battle strip.');
+      return '';
+    }
+    if (attempt !== copyAttempt) return '';
+    fallback.hidden = true;
     uiNote(text === seed ? 'Copied seed ' + seed + '.' : 'Copied share link for seed ' + seed + '.');
     if ($('copy-seed')) {
       $('copy-seed').textContent = 'Copied';
-      clearTimeout(copyFlashTimer);
       copyFlashTimer = setTimeout(restoreCopyLabel, 1400);
     }
     return text;
@@ -739,8 +769,14 @@
   }
   function evolutionNeedText(forLoadout) {
     if (!state.weaponId || evolutions[activeWeaponId()]) return '';
-    const evo = EVOLUTION_IDS.map(evoId => evolutions[evoId]).find(entry => entry.from === state.weaponId);
+    const evo = evolutions[evolutionIdFor(state.weaponId)];
     if (!evo) return '';
+    const other = oppositeRounds[evo.requires];
+    if (rank(other)) {
+      const max = weapons[state.weaponId].max;
+      const when = rank(state.weaponId) < max ? 'At rank ' + max + ', refit' : 'Refit';
+      return when + ' ' + upgrades[other].name + ' to ' + upgrades[evo.requires].name + ' to unlock ' + evo.name + '.';
+    }
     const missing = [];
     if (rank(state.weaponId) < weapons[state.weaponId].max) missing.push('rank ' + weapons[state.weaponId].max);
     if (rank(evo.requires) <= 0) missing.push(upgrades[evo.requires].name);
@@ -758,14 +794,13 @@
     if (pendingMode === 'daily' && state.phase === 'ready') {
       pendingMode = 'free'; pendingSeed = null;
       if ($('seed-input')) $('seed-input').value = '';
-      renderSeedPanel(); writeShareUrl(); renderHangar();
+      renderSeedPanel(); renderHangar();
       uiNote('Daily run cancelled. Leave the seed blank for a new field.');
       return;
     }
     pendingMode = 'daily'; pendingSeed = dailySeed();
     if ($('seed-input')) $('seed-input').value = 'DAILY';
     renderSeedPanel();
-    writeShareUrl();
     renderHangar();
     uiNote('Daily run armed. Pick a weapon to fly today\'s field.');
   }
@@ -821,9 +856,6 @@
     message(text);
     return true;
   }
-  function integrityHitNote(text) {
-    message(state.health <= 30 ? text + ' Base integrity is low.' : text);
-  }
   function announce(text) {
     $('banner').textContent = text; $('banner').classList.add('visible');
     clearTimeout(bannerTimer); bannerTimer = setTimeout(() => $('banner').classList.remove('visible'), 1500);
@@ -834,9 +866,9 @@
     unlockAudio();
     if (!state.weaponId) { state.weaponId = 'blaster'; if (!rank('blaster')) state.build.blaster = 1; }
     lockPendingSeed();
-    const seed = pendingSeed != null ? pendingSeed : freshSeed();
     const mode = pendingSeed != null ? pendingMode : 'free';
     const day = mode === 'daily' ? todayStamp() : '';
+    const seed = day ? dailySeed(day) : pendingSeed ?? freshSeed();
     armRunRng(seed, mode, day);
     pendingSeed = null; pendingMode = 'free';
     state.seed = runSeed; state.mode = runMode; state.day = runDay;
@@ -852,6 +884,18 @@
     announce('HOSTILES INBOUND');
     message(upgradeData(activeWeaponId()).name + ' locked in · seed ' + formatSeed(runSeed) + '. Defeat enemies to earn XP and evolve it.');
     renderLoadout(); renderHangar(); updateUI(); writeShareUrl(); canvas.focus({ preventScroll: true });
+  }
+  function renderReplayScore() {
+    const strip = $('run-target'), result = $('replay-result');
+    strip.hidden = state.replayScore == null;
+    if (strip.hidden) return;
+    const target = state.replayScore.toLocaleString();
+    const delta = state.score - state.replayScore;
+    const gap = Math.abs(delta).toLocaleString();
+    strip.textContent = delta > 0 ? 'AHEAD +' + gap : delta === 0 ? 'TIED ' + target : 'TO BEAT ' + target;
+    if (state.phase !== 'lost' && !paused) return;
+    result.hidden = false;
+    result.textContent = 'Replay target ' + target + ' · ' + (delta > 0 ? gap + ' ahead' : delta < 0 ? gap + ' behind' : 'Tied');
   }
   function updateUI() {
     const lowIntegrity = state.health <= 30;
@@ -871,8 +915,9 @@
     $('hostiles').textContent = hostilesLabel() + ' ON FIELD';
     $('score').textContent = 'SCORE ' + state.score; $('best').textContent = best;
     renderRunHud();
+    renderReplayScore();
     if ($('seed-readout')) {
-      $('seed-readout').textContent = state.seed
+      $('seed-readout').textContent = state.seed != null
         ? (state.mode === 'daily' ? 'DAILY ' : 'SEED ') + formatSeed(state.seed)
         : 'SEED —';
     }
@@ -891,11 +936,13 @@
     $('auto-fire').disabled = state.phase === 'upgrade';
     renderAutoFireUI();
     renderRestartUI();
-    $('build-count').textContent = Object.values(state.build).reduce((sum, count) => sum + count, 0) + ' UPGRADES';
+    const picks = state.level - 1 - (state.phase === 'upgrade' ? 1 : 0);
+    $('build-count').textContent = picks + (picks === 1 ? ' UPGRADE' : ' UPGRADES');
     $('weapon-count').textContent = data ? '1 WEAPON · ' + data.tag : 'NO WEAPON';
   }
   function rateLabel(data) {
-    const hz = 1 / data.interval;
+    const interval = data === weapons.orbit || data === evolutions.twin ? orbitHitInterval() : data.interval;
+    const hz = (state.overdrive > 0 ? OVERDRIVE_RATE : 1) / interval;
     return (Math.abs(hz - Math.round(hz)) < 1e-9 ? Math.round(hz) : hz.toFixed(1)) + ' Hz';
   }
   function damageLabel(id) {
@@ -944,7 +991,7 @@
       return bullets + ' round' + (bullets === 1 ? '' : 's') + ' per cycle · bursts × parallel; ' + note;
     }
     return ({
-      arc: 'arc laser · pierces every enemy in the aim line, 5 ticks per second, tracks a siege hull, grows with threat',
+      arc: 'arc laser · pierces every enemy in the aim line, tracks a siege hull, grows with threat',
       orbit: 'asteroid belt · ' + orbitRockCount() + ' rock' + (orbitRockCount() === 1 ? '' : 's') + ' in orbit, contact damage, no aiming',
       twin: 'planetary ring · ' + orbitRockCount() + ' rocks, faster spin, harder contact',
       mines: 'mine layer · ' + (mineRank() >= 4 ? '2 charges' : '1 charge') + ' per drop · live '
@@ -988,7 +1035,7 @@
     if (!owned.length) {
       if (id) return;
       const empty = document.createElement('p'); empty.className = 'empty-build';
-      empty.textContent = 'Pick a weapon to lock in. Then add passives from level-up choices — they shape that weapon for the whole run. Your upgrades will appear here.'; loadout.append(empty); return;
+      empty.textContent = 'Pick a weapon to lock in. Your upgrades will appear here.'; loadout.append(empty); return;
     }
     for (const [id, count] of owned) {
       const data = upgrades[id];
@@ -1016,29 +1063,36 @@
     }
     return list;
   }
-  // The pool is passives plus the locked weapon's next rank plus its evolution once the
-  // gate is met. There is no weapon-discovery problem because only one weapon can appear.
-  function pickChoices() {
-    const candidates = Object.keys(upgrades);
-    const evolved = EVOLUTION_IDS.some(id => rank(id) > 0);
-    if (state.weaponId && !evolved && rank(state.weaponId) < weapons[state.weaponId].max) candidates.push(state.weaponId);
-    candidates.push(...EVOLUTION_IDS);
-    const blocked = id => {
-      // Phase rounds and Volatile rounds occupy the same slot: taking one removes the other.
-      if (id === 'pierce' && rank('blast') > 0) return true;
-      if (id === 'blast' && rank('pierce') > 0) return true;
-      return false;
-    };
-    const available = id => {
-      const data = upgradeData(id);
-      if (!data || blocked(id) || rank(id) >= data.max) return false;
-      if (data.ready) return data.ready();
-      return id !== 'repair' || state.health < 100;
-    };
-    const choices = shuffle(candidates.filter(available)).slice(0, 3);
-    // A fully capped build with a healthy base still offers restoration.
-    if (!choices.length) choices.push('repair');
+  function availableChoices() {
+    const choices = Object.keys(upgrades).filter(id => {
+      if (id === 'repair') return state.health < 100;
+      // The Arc already pierces every hull; extra Phase ranks would do nothing.
+      if (rank('arc') && id === 'pierce') return false;
+      return !rank(oppositeRounds[id]) && rank(id) < upgrades[id].max;
+    });
+    const weapon = state.weaponId;
+    if (!weapon) return choices;
+    if (weaponRank(weapon) < weapons[weapon].max) {
+      choices.push(weapon);
+    } else {
+      const evoId = evolutionIdFor(weapon), evo = evolutions[evoId];
+      if (evo.ready()) choices.push(evoId);
+      else if (!rank(evoId) && rank(oppositeRounds[evo.requires])) choices.push('refit');
+      choices.push('overdrive');
+    }
     return choices;
+  }
+  function pickChoices(previous = null) {
+    const pool = shuffle(availableChoices());
+    if (pool.length <= 3) return pool;
+    // Never shuffle away a promised evolution, its refit, or a fresh reroll.
+    const priority = id => !!evolutions[id] || id === 'refit' || (previous && !previous.includes(id));
+    const required = pool.filter(priority);
+    return required.concat(pool.filter(id => !required.includes(id))).slice(0, 3);
+  }
+  function canRerollChoices() {
+    return state.phase === 'upgrade' && state.rerolls > 0
+      && availableChoices().some(id => !state.choices.includes(id));
   }
   function nextRankHint(id) {
     const next = rank(id) + 1;
@@ -1066,6 +1120,8 @@
     if (id === 'blast') {
       if (weapon === 'mines') return 'Next rank widens the blast by ' + (MINE_VOLATILE_RADIUS * next) + ' px and leaves a burn.';
       if (weapon === 'orbit') return 'Next rank detonates rock contacts in a ' + (30 + next * 14) + ' px radius.';
+      if (weapon === 'cryo') return 'Next rank adds ' + (20 + next * 10) + ' px to the frost burst.';
+      if (weapon === 'gravity') return 'Next rank adds ' + (28 + next * 12) + ' px to the charge burst.';
       return 'Next rank explodes in a ' + (28 + next * 12) + ' px radius.';
     }
     return '';
@@ -1075,13 +1131,16 @@
     const weapon = state.weaponId ? activeWeaponId() : state.weaponId;
     if (!owned) return '';
     if (id === 'pierce') {
+      if (weapon === 'arc') return 'The Arc laser pierces every enemy in its path.';
       if (weapon === 'mines' || weapon === 'cluster') return 'Arms a ' + (MINE_FUSE_BASE + owned * MINE_FUSE_PER_RANK) + ' px fuse.';
-      if (weapon === 'orbit' || weapon === 'twin') return 'Rock contact every ' + Math.max(.1, ORBIT_HIT_INTERVAL - owned * .04).toFixed(2) + 's.';
+      if (weapon === 'orbit' || weapon === 'twin') return 'Base rock contact every ' + orbitHitInterval().toFixed(2) + 's.';
       return 'Passes through ' + owned + ' enem' + (owned === 1 ? 'y' : 'ies') + '.';
     }
     if (id === 'blast') {
       if (weapon === 'mines' || weapon === 'cluster') return 'Widens the blast by ' + (MINE_VOLATILE_RADIUS * owned) + ' px and leaves a burn.';
       if (weapon === 'orbit' || weapon === 'twin') return 'Rock contacts detonate in a ' + (30 + owned * 14) + ' px radius.';
+      if (weapon === 'cryo' || weapon === 'absolute') return 'Frost burst radius: ' + cryoSplashRadius() + ' px.';
+      if (weapon === 'gravity' || weapon === 'singularity') return 'Charge burst radius: ' + gravitySplashRadius() + ' px.';
       return 'Explodes in a ' + (28 + owned * 12) + ' px radius.';
     }
     if (id === 'repair') return 'Restores 35 integrity each use, up to 100.';
@@ -1089,32 +1148,47 @@
   }
   function renderUpgradeChoices() {
     const container = $('upgrade-choices'); container.replaceChildren();
+    const evo = evolutions[evolutionIdFor(state.weaponId)];
     state.choices.forEach((id, index) => {
       const data = upgradeData(id), card = document.createElement('button'); card.className = 'upgrade-card'; card.dataset.upgrade = id;
       const icon = document.createElement('span'); icon.className = 'upgrade-icon'; icon.textContent = data.icon;
       const badge = document.createElement('span'); badge.className = 'upgrade-rank';
       badge.textContent = data.ready ? 'EVOLUTION · REPLACES ' + weapons[data.from].name.toUpperCase()
+        : id === 'refit' ? 'SWAP · KEEP RANK'
+        : id === 'overdrive' ? 'TEMPORARY · +' + OVERDRIVE_SECONDS + 's'
         : id === 'repair' ? 'INSTANT RECOVERY'
         : id === state.weaponId ? 'WEAPON · RANK ' + (rank(id) + 1) + ' / ' + data.max
         : 'RANK ' + (rank(id) + 1) + ' / ' + data.max;
       const name = document.createElement('strong'); name.textContent = data.name;
       const hint = id === state.weaponId ? nextRankHint(id) : nextPassiveHint(id);
       const description = document.createElement('span'); description.className = 'upgrade-description';
-      description.textContent = hint ? data.description + ' ' + hint : data.description;
+      if (id === 'refit') {
+        const other = oppositeRounds[evo.requires];
+        description.textContent = 'Swap ' + upgrades[other].name + ' for rank ' + rank(other) + ' '
+          + upgrades[evo.requires].name + '. Take ' + evo.name + ' on your next level-up.';
+      } else if (id === 'overdrive') {
+        const effect = state.weaponId === 'orbit' ? 'Belt spin and contact rate' : 'Weapon fire rate';
+        description.textContent = effect + ' ×' + OVERDRIVE_RATE + ' for ' + OVERDRIVE_SECONDS
+          + ' seconds of combat. Picking again adds time, not speed.';
+      } else if (oppositeRounds[id]) {
+        const pairing = id === evo.requires ? 'Pairs with ' + evo.name + '.' : 'Requires a rank-5 refit for ' + evo.name + '.';
+        description.textContent = rank(id) ? hint : hint + ' ' + pairing;
+      } else {
+        description.textContent = hint ? data.description + ' ' + hint : data.description;
+      }
       const pick = document.createElement('span'); pick.className = 'upgrade-pick'; pick.textContent = '[' + (index + 1) + '] SELECT UPGRADE →';
       card.append(icon, badge, name, description, pick); card.addEventListener('click', () => chooseUpgrade(id)); container.append(card);
     });
     const reroll = $('upgrade-reroll');
-    const canReroll = state.phase === 'upgrade' && state.rerolls > 0;
+    const canReroll = canRerollChoices();
     if (reroll) {
       reroll.hidden = !canReroll;
       reroll.disabled = !canReroll;
       reroll.textContent = canReroll ? 'Reroll offers · R' : 'Reroll offers';
     }
     if ($('upgrade-hint')) {
-      $('upgrade-hint').textContent = canReroll
-        ? 'CHOOSE WITH 1 / 2 / 3 · REROLL WITH R'
-        : 'CHOOSE WITH 1 / 2 / 3 OR TAP A CARD';
+      const shortcuts = state.choices.map((_, index) => index + 1).join(' / ');
+      $('upgrade-hint').textContent = 'CHOOSE WITH ' + shortcuts + (canReroll ? ' · REROLL WITH R' : ' OR TAP A CARD');
     }
     container.children[0]?.focus({ preventScroll: true });
   }
@@ -1134,16 +1208,16 @@
         ? data.name + ' · ' + rankLabel + '. ' + integrity + ' ' + (need ? need + ' ' : '') + 'Pick one upgrade. Combat resumes after your choice.'
         : integrity + ' Pick one upgrade. Combat resumes after your choice.';
     }
-    renderUpgradeChoices();
     $('upgrade-modal').hidden = false; document.body.classList.add('choosing-upgrade');
+    renderUpgradeChoices();
     message('Level ' + state.level + '! Choose one upgrade to continue.'); updateUI();
     sfx('ui', 880, .16);
     return true;
   }
   function rerollChoices() {
-    if (state.phase !== 'upgrade' || state.rerolls <= 0) return false;
+    if (!canRerollChoices()) return false;
     state.rerolls--;
-    state.choices = pickChoices();
+    state.choices = pickChoices(state.choices);
     renderUpgradeChoices();
     message('Offers redrawn. Choose one upgrade to continue.');
     sfx('ui', 640, .1);
@@ -1156,7 +1230,16 @@
   function chooseUpgrade(id) {
     const data = upgradeData(id);
     if (state.phase !== 'upgrade' || !state.choices.includes(id) || !data) return;
-    state.build[id] = rank(id) + 1;
+    const evo = evolutions[evolutionIdFor(state.weaponId)];
+    if (id === 'refit') {
+      const other = oppositeRounds[evo.requires];
+      state.build[evo.requires] = rank(other);
+      delete state.build[other];
+    } else if (id === 'overdrive') {
+      state.overdrive += OVERDRIVE_SECONDS;
+    } else {
+      state.build[id] = rank(id) + 1;
+    }
     let repaired = 0;
     if (id === 'repair') {
       const before = state.health;
@@ -1174,10 +1257,11 @@
     }
     syncWeapons();
     state.choices = []; state.phase = 'combat'; closeUpgrade(); renderLoadout();
-    const ready = evolutionNeedText(false);
-    message(id === 'repair'
-      ? 'Emergency repair restored ' + repaired + ' integrity. Integrity ' + Math.ceil(state.health) + '%.'
-      : data.name + ' acquired. ' + (ready && /is ready/.test(ready) ? ready + ' ' : '') + 'Keep moving and let your weapon work.'); updateUI();
+    if (id === 'repair') message('Emergency repair restored ' + repaired + ' integrity. Integrity ' + Math.ceil(state.health) + '%.');
+    else if (id === 'overdrive') message('Overdrive ×' + OVERDRIVE_RATE + ' · ' + Math.ceil(state.overdrive) + 's remaining.');
+    else if (id === 'refit') message(upgrades[evo.requires].name + ' fitted. ' + evo.name + ' is ready.');
+    else message(data.name + ' acquired. ' + (evo.ready() ? evo.name + ' is ready.' : 'Keep moving and let your weapon work.'));
+    updateUI();
     noteIntegrity();
     // Overflow XP can earn several levels. Each level still requires its own choice.
     if (!requestUpgrade()) canvas.focus({ preventScroll: true });
@@ -1301,8 +1385,7 @@
         enemy.telegraph = Math.max(0, enemy.strike.life);
         if (enemy.strike.life <= 0) {
           if (distance(pilot, enemy.strike) < WARDEN_STRIKE_RADIUS + 13 && pilot.hitTimer <= 0) {
-            pilot.hitTimer = .7; damageBase(8); burst(enemy.strike.x, enemy.strike.y, '#ffd36a', 16);
-            if (state.phase === 'combat') integrityHitNote('A warden strike cost 8 integrity.');
+            pilot.hitTimer = .7; damageBase(8, 'strike'); burst(enemy.strike.x, enemy.strike.y, '#ffd36a', 16);
           } else {
             burst(enemy.strike.x, enemy.strike.y, '#ff8f5a', 10);
             noteOnce('wardenMissNoted', 'The warden strike missed.');
@@ -2096,11 +2179,25 @@
     if (options.announce !== false) announce('INTEGRITY LOW');
     message('Base integrity is low. Stop leaks and keep the outpost alive.');
   }
-  function damageBase(amount) {
-    state.health = Math.max(0, state.health - amount);
+  function damageBase(amount, source, enemy) {
+    // Count actual losses, not overkill. Repairs and Second wind can make the
+    // sum exceed 100, but a carrier leaking at 7 integrity only costs 7.
+    const lost = Math.min(amount, state.health);
+    state.health -= lost;
+    let hitNote = '';
+    if (source) {
+      state.losses[source] += lost;
+      const hull = enemy && (enemy.escort ? 'escort' : enemy.elite ? 'elite drone' : enemy.role);
+      const cost = lost + ' integrity.';
+      if (source === 'leak') hitNote = 'The ' + hull + ' leaked for ' + cost;
+      if (source === 'contact') hitNote = 'The defender took ' + lost + ' integrity damage from the ' + hull + '.';
+      if (source === 'shot') hitNote = 'A hostile shot cost ' + cost;
+      if (source === 'strike') hitNote = 'A warden strike cost ' + cost;
+    }
     if (motionOn()) state.shake = Math.max(state.shake, SHAKE_HIT);
     burst(240, 636, '#ff687e', 15); sfx('hit', 70, .16, 'sawtooth', .04); updateUI();
     noteIntegrity();
+    if (hitNote) message(hitNote + (state.health > 0 && state.health <= 30 ? ' Base integrity is low.' : ''));
     if (state.health <= 0 && state.secondWind) {
       state.secondWind = false;
       state.health = SECOND_WIND_HEALTH;
@@ -2110,7 +2207,7 @@
       noteIntegrity({ announce: false });
       return;
     }
-    if (state.health <= 0) finish();
+    if (state.health <= 0) finish(hitNote);
   }
   function saveBest() {
     best = Math.max(best, state.score);
@@ -2121,7 +2218,7 @@
     state.logged = true;
     const evolved = EVOLUTION_IDS.some(id => rank(id) > 0);
     const entry = {
-      seed: formatSeed(state.seed || runSeed),
+      seed: formatSeed(state.seed),
       mode: state.mode || runMode,
       day: state.day || '',
       weapon: state.weaponId,
@@ -2132,8 +2229,10 @@
       time: Math.floor(state.runTime),
       evolved
     };
-    history = [entry, ...history].slice(0, HISTORY_LIMIT);
-    writeJson(HISTORY_KEY, history);
+    sorties = [entry, ...sorties].slice(0, HISTORY_LIMIT);
+    writeJson(HISTORY_KEY, sorties);
+    lastRun.score = entry.score;
+    saveLastRun();
     records.runs += 1;
     const weaponId = state.weaponId;
     if (weaponId) {
@@ -2160,15 +2259,14 @@
     const list = $('history');
     if (!list) return;
     list.replaceChildren();
-    if (!history.length) {
+    if (!sorties.length) {
       const empty = document.createElement('p'); empty.className = 'empty-build';
       empty.textContent = 'No sorties yet. Finish or restart a run to log the seed, weapon, threat, and score.';
       list.append(empty); return;
     }
-    for (const [index, entry] of history.entries()) {
+    for (const [index, entry] of sorties.entries()) {
       const row = document.createElement('button');
       row.type = 'button'; row.className = 'history-item';
-      row.setAttribute('aria-label', 'Replay sortie ' + (index + 1));
       const title = document.createElement('strong');
       const weapon = entry.weapon && weapons[entry.weapon] ? weapons[entry.weapon].name : 'Unknown';
       title.textContent = (entry.mode === 'daily' ? 'Daily · ' : '') + weapon + ' · ' + (entry.score || 0).toLocaleString()
@@ -2177,6 +2275,7 @@
       detail.textContent = 'SEED ' + (entry.seed || '--------') + ' · THREAT ' + (entry.threat || 1)
         + ' · LV ' + (entry.level || 1) + ' · ' + formatTime(entry.time || 0)
         + (sameReplay(entry) ? ' · CONFIRM' : '');
+      row.setAttribute('aria-label', 'Replay sortie ' + (index + 1) + ': ' + title.textContent + ', ' + detail.textContent);
       row.append(title, detail);
       row.addEventListener('click', () => replayEntry(entry));
       list.append(row);
@@ -2187,7 +2286,7 @@
   }
   function sameReplay(entry) {
     return !!(replayArmed && entry && replayArmed.seed === entry.seed && replayArmed.weapon === entry.weapon
-      && replayArmed.mode === entry.mode && (replayArmed.day || '') === (entry.day || ''));
+      && replayArmed.mode === entry.mode && replayArmed.score === entry.score && (replayArmed.day || '') === (entry.day || ''));
   }
   function replayEntry(entry) {
     if (!entry || !weapons[entry.weapon]) return false;
@@ -2203,6 +2302,7 @@
     replayArmed = null; replayConfirm = 0;
     const sameDayDaily = entry.mode === 'daily' && (!entry.day || entry.day === todayStamp());
     reset();
+    if (Number.isSafeInteger(entry.score) && entry.score >= 0) state.replayScore = entry.score;
     pendingSeed = seed;
     pendingMode = sameDayDaily ? 'daily' : 'seeded';
     if ($('seed-input')) $('seed-input').value = pendingMode === 'daily' ? 'DAILY' : formatSeed(seed);
@@ -2211,7 +2311,7 @@
   }
   function replayLast() {
     if (!lastRun || !lastRun.weapon) return;
-    replayEntry({ seed: formatSeed(lastRun.seed), mode: lastRun.mode, weapon: lastRun.weapon, day: lastRun.day });
+    replayEntry({ ...lastRun, seed: formatSeed(lastRun.seed) });
   }
   function renderHangar() {
     const panel = $('hangar'), salvageLabel = $('salvage');
@@ -2260,22 +2360,25 @@
     }
     return true;
   }
-  function finish() {
+  function finish(hitNote) {
     if (state.phase === 'lost') return;
     state.phase = 'lost'; paused = false; keys.clear(); pointer = null; restartArmed = false; restartConfirm = 0;
     replayArmed = null; replayConfirm = 0; closeUpgrade();
     for (const weapon of state.weapons) weapon.pendingBursts = [];
     sfx('ui', 220, .5, 'triangle', .03);
-    saveBest(); recordRun(); updateUI();
+    saveBest(); recordRun();
     message('The base has fallen. Replay this seed or try a new field.');
-    overlay('SIGNAL LOST', 'One more<br>evolution.',
-      'Held for ' + formatTime(state.runTime) + ' at threat ' + state.threat + ' and level ' + state.level + '. ' + state.kills + ' hostiles defeated. Score: ' + state.score + '.',
-      'Play again', sortieNote() + ' · PERSONAL BEST ' + best.toLocaleString()
+    overlay('BASE LOST · ' + formatTime(state.runTime) + ' · LV ' + state.level + ' · ' + state.kills + ' KILLS',
+      state.score.toLocaleString() + ' points', hitNote || 'The base has fallen.',
+      'Choose a weapon', sortieNote() + ' · PERSONAL BEST ' + best.toLocaleString()
         + ' · SALVAGE +' + lastSalvage);
     setOverlayMode('lost-field');
+    $('damage-report').hidden = !hitNote;
+    for (const [source, value] of Object.entries(state.losses)) $('loss-' + source).textContent = String(value);
+    updateUI();
     if ($('overlay-replay')) {
       $('overlay-replay').hidden = false;
-      $('overlay-replay').textContent = 'Replay this seed';
+      $('overlay-replay').textContent = 'Replay · beat ' + state.score.toLocaleString();
     }
   }
   function formatTime(seconds) {
@@ -2327,15 +2430,20 @@
     // bullet-integration loop below so new bullets advance on their birth frame.
     const weapon = state.weapons[0];
     const target = weaponTarget();
+    // Only the weapon clock accelerates. Split the final frame at the exact expiry.
+    const boostedTime = Math.min(dt, state.overdrive);
+    const weaponDt = dt + boostedTime * (OVERDRIVE_RATE - 1);
+    state.overdrive -= boostedTime;
+    if (boostedTime > 0 && !state.overdrive) updateUI();
     if (weapon) {
-      weapon.cooldown = Math.max(0, weapon.cooldown - dt);
-      weapon.pendingBursts.forEach(volley => { volley.delay -= dt; });
+      weapon.cooldown = Math.max(0, weapon.cooldown - weaponDt);
+      weapon.pendingBursts.forEach(volley => { volley.delay -= weaponDt; });
       while (weapon.pendingBursts.length && weapon.pendingBursts[0].delay <= 1e-9) {
         const volley = weapon.pendingBursts.shift(), burstTarget = weaponTarget();
         if (!burstTarget) continue;
         weaponVolley(weapon.id, burstTarget, volley.parallel);
       }
-      if (weapon.id === 'orbit' || weapon.id === 'twin') weapon.phase = (weapon.phase || 0) + dt * orbitSpin();
+      if (weapon.id === 'orbit' || weapon.id === 'twin') weapon.phase = (weapon.phase || 0) + weaponDt * orbitSpin();
       // Area weapons ignore aim; the reticle and facing only move for aimed weapons.
       if (target && weaponAims(weapon.id)) pilot.angle = Math.atan2(target.y - pilot.y, target.x - pilot.x);
       const autoFireOn = $('auto-fire').checked || keys.has('Space') || manualHold;
@@ -2390,7 +2498,7 @@
       // statues: the shatter is a stack goal, so forward motion never hard-stops.
       enemy.time += dt;
       enemy.flash = Math.max(0, enemy.flash - dt);
-      enemy.orbitClock = Math.max(0, (enemy.orbitClock || 0) - dt);
+      enemy.orbitClock = Math.max(0, (enemy.orbitClock || 0) - weaponDt);
       enemy.shed = Math.max(0, (enemy.shed || 0) - dt);
       const pace = enemy.breach === true ? 1.85 : enemy.diving === 'windup' ? .35 : 1;
       enemy.y += enemy.speed * pace * chillSpeedFactor(enemy) * dt;
@@ -2425,24 +2533,21 @@
         if (state.phase !== 'combat') return;
       }
       if (distance(enemy, pilot) < enemy.radius + 15 && pilot.hitTimer <= 0) {
-        pilot.hitTimer = 1; damageBase(3);
+        pilot.hitTimer = 1; damageBase(3, 'contact', enemy);
         if (state.phase !== 'combat') return;
-        integrityHitNote('The defender took 3 integrity.');
         hit(enemy, 30); burst(pilot.x, pilot.y, '#65e5dd', 12);
       }
       if (enemy.hp > 0 && enemy.y > BASE_LINE) {
-        enemy.hp = 0; damageBase(enemy.damage);
+        enemy.hp = 0; damageBase(enemy.damage, 'leak', enemy);
         if (state.phase !== 'combat') return;
-        integrityHitNote('A hostile leaked for ' + enemy.damage + ' integrity.');
       }
     }
     for (const bullet of state.bullets) {
       bullet.x += bullet.vx * dt; bullet.y += bullet.vy * dt; bullet.life -= dt;
       if (bullet.enemy) {
         if (distance(bullet, pilot) < bullet.radius + 13 && pilot.hitTimer <= 0) {
-          pilot.hitTimer = .6; bullet.life = 0; damageBase(bullet.damage); burst(pilot.x, pilot.y, '#ff687e');
+          pilot.hitTimer = .6; bullet.life = 0; damageBase(bullet.damage, 'shot'); burst(pilot.x, pilot.y, '#ff687e');
           if (state.phase !== 'combat') return;
-          integrityHitNote('A hostile shot cost ' + bullet.damage + ' integrity.');
         }
         continue;
       }
@@ -3184,9 +3289,10 @@
   if ($('upgrade-reroll')) $('upgrade-reroll').addEventListener('click', rerollChoices);
   if ($('daily-run')) $('daily-run').addEventListener('click', armDaily);
   if ($('seed-input')) $('seed-input').addEventListener('input', () => {
-    pendingSeed = null; pendingMode = 'free'; renderSeedPanel(); writeShareUrl(); renderHangar();
+    pendingSeed = null; pendingMode = 'free'; lockPendingSeed(); renderSeedPanel(); renderHangar();
   });
   if ($('copy-seed')) $('copy-seed').addEventListener('click', copyCurrentSeed);
+  $('share-fallback').addEventListener('focus', event => event.target.select());
   $('pause').addEventListener('click', togglePause);
   $('restart').addEventListener('click', requestRestart);
   if ($('restart-battle')) $('restart-battle').addEventListener('click', requestRestart);
@@ -3194,7 +3300,8 @@
   if ($('upgrade-restart')) $('upgrade-restart').addEventListener('click', requestRestart);
   const gameKeys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'KeyP', 'Escape'];
   function onGameKeyDown(event) {
-    if (event.code === 'KeyC' && !event.repeat && !typingInField(event.target) && seedToCopy()) {
+    if (event.code === 'KeyC' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey
+      && !typingInField(event.target) && seedToCopy()) {
       event.preventDefault();
       copyCurrentSeed();
       return;
@@ -3212,14 +3319,7 @@
     }
     if (state.phase === 'ready') {
       if (typingInField(event.target)) return;
-      if (event.code === 'Tab') {
-        const cards = Array.from($('class-picker').children);
-        if (!cards.length) return;
-        const current = cards.indexOf(document.activeElement);
-        event.preventDefault();
-        cards[(current + (event.shiftKey ? -1 : 1) + cards.length) % cards.length]?.focus();
-        return;
-      }
+      // The picker isn't modal. Native Tab also reaches the seed, replay and hangar controls.
       const slot = weaponSlotFromCode(event.code);
       if (slot < 0) return;
       event.preventDefault();
@@ -3268,7 +3368,21 @@
     canvas.width = Math.round(W * ratio); canvas.height = Math.round(H * ratio);
     if (typeof ctx.setTransform === 'function') ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   }
+  let dailyMinute = -1;
+  function refreshDailyClock() {
+    if (state.mode !== 'daily' && pendingMode !== 'daily') return;
+    const minute = Math.floor(Date.now() / 60000);
+    if (minute === dailyMinute) return;
+    dailyMinute = minute;
+    if (pendingMode === 'daily') renderSeedPanel();
+    else {
+      renderRunHud();
+      if (state.day !== todayStamp()) writeShareUrl();
+    }
+    $('daily-best').textContent = dailyBest().toLocaleString();
+  }
   function frame(now) {
+    refreshDailyClock();
     const dt = Math.min(.033, Math.max(0, (now - (last || now)) / 1000)); last = now;
     tickRestartConfirm(dt);
     if (!paused && state.phase !== 'upgrade') elapsed += dt;

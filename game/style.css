@@ -14,3 +14,30 @@
 .class-card{grid-template-columns:18px 34px 1fr auto}.class-card .class-key{grid-row:1/4;font:10px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--gold);text-align:center}.class-card .class-icon{grid-column:2}.class-card strong{grid-column:3}.class-card .class-tag{grid-column:4}.class-card .class-description,.class-card .class-record{grid-column:3/5}
 @media(max-width:760px){.run-hud{padding:8px 14px;gap:8px;flex-wrap:wrap}.run-hud .run-seed{margin-left:0}.battle-footer{flex-wrap:wrap;gap:8px}}
 @media(max-width:360px){.audio-word{display:none}.audio-controls .quiet{font-size:14px}#motion{font-size:11px}}
+.run-hud #run-overdrive{margin:0;color:var(--cyan);font-variant-numeric:tabular-nums;white-space:nowrap}
+.run-hud #run-target{margin:0;color:var(--cyan);font-variant-numeric:tabular-nums}
+#share-fallback{flex-basis:100%;letter-spacing:0}
+.overlay-card #replay-result{color:var(--cyan);margin:0 0 8px;font-weight:650;font-variant-numeric:tabular-nums}
+.lost-field #overlay-text{margin:0 0 12px;line-height:1.5;color:var(--text)}
+.lost-field .overlay-card{font-variant-numeric:tabular-nums}
+.lost-field .eyebrow{letter-spacing:1px}
+.lost-field .overlay-replay{border:1px solid #325660;border-radius:6px;min-height:40px}
+.lost-field .overlay-replay:hover{border-color:var(--cyan);background:#65e5dd12}
+#damage-report{margin:0 0 14px;padding:10px 4px;background:#101e32;border-block:1px solid #30405a}
+#damage-report h3{margin:0 0 8px;color:#b4c3d9;font-size:10px;text-transform:uppercase;letter-spacing:1.4px}
+#damage-report dl{margin:0;display:grid;grid-template-columns:repeat(4,1fr)}
+#damage-report dl>div+div{border-left:1px solid #30405a}
+#damage-report dt{color:#b4c3d9;font-size:11px}
+#damage-report dd{margin:2px 0 0;font-size:16px;font-weight:650;color:var(--gold)}
+@media(max-width:400px){
+  .overlay.lost-field{padding:10px}
+  .overlay.lost-field .overlay-card{padding:12px}
+  .lost-field .overlay-note{margin-top:10px}
+}
+.upgrade-modal{align-items:safe center}
+.upgrade-card[data-upgrade="refit"] .upgrade-icon,.upgrade-card[data-upgrade="overdrive"] .upgrade-icon{color:var(--cyan)}
+@media(min-width:761px){
+  .upgrade-choices{justify-content:center}
+  .upgrade-choices:has(> :only-child){grid-template-columns:minmax(0,340px)}
+  .upgrade-choices:has(> :nth-child(2):last-child){grid-template-columns:repeat(2,minmax(0,310px))}
+}

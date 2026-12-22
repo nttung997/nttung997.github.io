@@ -104,13 +104,17 @@ function createGame(initialSeed = 19, options = {}) {
   };
   const windowStub = { addEventListener() {}, devicePixelRatio: 1 };
   if (options.audio) windowStub.AudioContext = makeAudioClass(audioLog);
-  const locationStub = { search: options.search || '', pathname: '/game/' };
+  const locationStub = { origin: 'https://example.com', search: options.search || '', pathname: '/game/' };
+  const copied = [];
+  const clipboard = options.clipboard ?? { async writeText(text) { copied.push(text); } };
   const historyStub = { replaceState(_state, _title, url) {
+    if (options.historyBlocked) throw new Error('History unavailable');
     const text = String(url || '');
     const mark = text.indexOf('?');
     locationStub.search = mark >= 0 ? text.slice(mark) : '';
   } };
-  const sandbox = { Math: math, Date, document: documentStub, window: windowStub, location: locationStub, history: historyStub,
+  const sandbox = { Math: math, Date: options.clock || Date, document: documentStub, window: windowStub,
+    location: locationStub, history: historyStub, navigator: { clipboard },
     localStorage: { getItem: key => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => storage.set(key, String(value)) },
     setTimeout: () => 0, clearTimeout() {}, requestAnimationFrame() {} };
   // Handed to the injected harness through the sandbox, because that code runs inside the VM
@@ -141,15 +145,15 @@ function createGame(initialSeed = 19, options = {}) {
       AUDIO_DEFAULTS, SFX_GAP,
       setHidden: value => { document.hidden = value; }, documentListeners: __documentListeners, storage: __storage,
       getState: () => state, move: (x, y) => { pointer = { x, y }; }, keys, isPaused: () => paused, releaseInputs,
-      formatSeed, parseSeed, dailySeed, todayStamp, armDaily, replayLast, replayEntry, weaponRecord,
+      formatSeed, parseSeed, dailySeed, todayStamp, armDaily, refreshDailyClock, replayLast, replayEntry, weaponRecord,
       buyDoctrine, toggleDoctrine, rerollChoices, doctrines, salvageFor,
       onGameKeyDown, copyCurrentSeed, seedToCopy, weaponSlotFromCode,
       threatEta, requestRestart, setAutoFire, setManualHold, siegeHint, tickRestartConfirm, leakingSoon, enteringSoon, breachingNow, divingNow, splittingSoon, shedNow, escortedNow, escortHullNow, wardenNow, lateSiegeNow, eliteNow, guardedNow, chargedNow, chargeFading, chargeCappedNow, pullingNow, gravityPullRange, gravitySplashRadius, gravityBurstNow, volatileSplashRadius, volatileBurstNow, chilledNow, meltdownVentNow, radCappedNow, arcCorridorNow, ARC_HALF_WIDTH, hostilesLabel, MAX_ALIVE, FEED_LIMIT, currentPassiveHint, renderLoadout,
       renderUpgradeChoices, nextRankHint,
-      getHistory: () => history, getRecords: () => records, getLastRun: () => lastRun, getHangar: () => hangar };
+      getHistory: () => sorties, getRecords: () => records, getLastRun: () => lastRun, getHangar: () => hangar };
     reset();
   `), sandbox);
-  return { ...sandbox.game, element, audioLog, location: locationStub };
+  return { ...sandbox.game, element, audioLog, location: locationStub, copied };
 }
 function visibleEnemy(game, type, x, y) {
   game.spawn(type);
@@ -197,12 +201,123 @@ test('capped and exclusive upgrades are excluded from choices', () => {
     assert.ok(!choices.includes('blaster'), 'a maxed weapon is never offered');
     assert.ok(!choices.includes('pierce'), 'a capped passive is never offered');
     assert.ok(!choices.includes('blast'), 'the exclusive passive stays blocked');
-    for (const id of choices) assert.ok((state.build[id] || 0) < (game.upgrades[id] || game.weapons[id] || game.evolutions[id]).max);
+    assert.deepEqual([...choices].sort(), ['arc', 'overdrive']);
   }
   // Full health hides repair; a hurt base brings it back.
   assert.ok(Array.from({ length: 40 }, () => game.pickChoices()).every(choices => !choices.includes('repair')));
   state.health = 40;
   assert.ok(Array.from({ length: 40 }, () => game.pickChoices()).some(choices => choices.includes('repair')));
+});
+
+test('all six weapons can refit the wrong rounds at max rank and evolve on the next pick', () => {
+  const game = createGame();
+  for (const [evoId, evo] of Object.entries(game.evolutions)) {
+    game.reset();
+    game.chooseWeapon(evo.from);
+    const state = game.getState();
+    const other = evo.requires === 'blast' ? 'pierce' : 'blast';
+    game.gainXP(18); game.requestUpgrade();
+    const cards = game.element('upgrade-choices').children;
+    const description = id => cards.find(card => card.dataset.upgrade === id).children[3].textContent;
+    assert.ok(description(evo.requires).includes('Pairs with ' + evo.name));
+    assert.ok(description(other).includes('rank-5 refit for ' + evo.name));
+    game.chooseUpgrade(other);
+    assert.match(game.element('loadout').children[1].textContent, /At rank 5, refit/);
+    assert.ok(!game.pickChoices().includes('refit'));
+    assert.ok(!game.pickChoices().includes('overdrive'));
+
+    state.build[other] = 2;
+    state.build[evo.from] = 5;
+    state.health = 70; // Four eligible cards must not crowd out refit or evolution.
+    game.gainXP(game.nextLevelXP(state.level)); game.requestUpgrade();
+    assert.ok(state.choices.includes('refit'));
+    assert.ok(!state.choices.includes(evoId));
+    assert.match(game.element('upgrade-description').textContent, /Refit /);
+    const refit = game.element('upgrade-choices').children.find(card => card.dataset.upgrade === 'refit');
+    assert.ok(refit.children[3].textContent.includes('rank 2 ' + game.upgrades[evo.requires].name));
+    refit.listeners.click();
+    assert.equal(state.build[other], undefined);
+    assert.equal(state.build[evo.requires], 2);
+    assert.equal(state.build.refit, undefined);
+    assert.equal(game.activeWeaponId(), evo.from);
+    assert.ok(game.element('status').textContent.includes(evo.name + ' is ready'));
+    game.gainXP(game.nextLevelXP(state.level)); game.requestUpgrade();
+    assert.ok(state.choices.includes(evoId));
+    assert.ok(!state.choices.includes('refit'));
+    game.chooseUpgrade(evoId);
+    assert.equal(game.activeWeaponId(), evoId);
+    assert.equal(state.build[evo.requires], 2);
+    assert.equal(game.element('build-count').textContent, '3 UPGRADES');
+  }
+});
+
+test('a healthy capped build offers Overdrive, not empty repairs or redundant beam pierce', () => {
+  const game = createGame(); game.chooseWeapon('blaster');
+  const state = game.getState();
+  state.build = { arc: 1, pierce: 1 };
+  game.syncWeapons();
+  game.gainXP(48); game.requestUpgrade();
+  assert.deepEqual([...state.choices], ['overdrive']);
+  assert.equal(game.element('upgrade-hint').textContent, 'CHOOSE WITH 1 OR TAP A CARD');
+  game.onGameKeyDown({ code: 'Digit1', preventDefault() {} });
+  assert.equal(state.phase, 'upgrade');
+  game.update(.5);
+  assert.equal(state.overdrive, 12);
+  game.chooseUpgrade('overdrive');
+  assert.equal(state.overdrive, 24);
+  assert.equal(state.build.overdrive, undefined);
+  assert.equal(game.element('rate-stat').textContent, '7.5 Hz');
+  assert.match(game.element('run-overdrive').textContent, /×1\.5 · 24s/);
+  game.togglePause(); game.update(.5);
+  assert.equal(state.overdrive, 24);
+  game.togglePause();
+  game.damageBase(5);
+  assert.deepEqual([...game.pickChoices()].sort(), ['overdrive', 'repair']);
+  game.reset();
+  assert.equal(game.getState().overdrive, 0);
+  assert.equal(game.element('run-overdrive').hidden, true);
+});
+
+test('Overdrive advances weapon clocks only, including a partial final frame', () => {
+  const game = createGame(); game.chooseWeapon('blaster');
+  const state = game.getState(), weapon = state.weapons[0];
+  state.build.blaster = 5;
+  game.gainXP(18); game.requestUpgrade(); game.chooseUpgrade('overdrive');
+  game.firePilot(visibleEnemy(game, 'tank', 240, 120));
+  assert.equal(weapon.pendingBursts.length, 2);
+  game.update(.15);
+  assert.equal(weapon.pendingBursts.length, 1);
+  assert.ok(Math.abs(weapon.cooldown - .775) < 1e-9);
+  assert.equal(state.runTime, .15);
+  assert.ok(Math.abs(state.spawnClock - .45) < 1e-9);
+  assert.equal(game.element('rate-stat').textContent, '1.5 Hz');
+  state.overdrive = .01;
+  game.update(.03);
+  assert.ok(Math.abs(weapon.cooldown - .74) < 1e-9);
+  assert.equal(game.element('rate-stat').textContent, '1 Hz');
+  assert.equal(game.element('run-overdrive').hidden, true);
+});
+
+test('Overdrive speeds up belt spin, contact recovery and mine drops, not mine arming', () => {
+  const belt = createGame(); belt.chooseWeapon('orbit');
+  const state = belt.getState();
+  state.build.orbit = 5;
+  belt.gainXP(18); belt.requestUpgrade(); belt.chooseUpgrade('overdrive');
+  const enemy = visibleEnemy(belt, 'tank', 240, 100);
+  enemy.orbitClock = .25;
+  belt.update(.1);
+  assert.ok(Math.abs(state.weapons[0].phase - 4.7 * .15) < 1e-9);
+  assert.ok(Math.abs(enemy.orbitClock - .1) < 1e-9);
+  assert.equal(belt.element('rate-stat').textContent, '6 Hz');
+
+  const mines = createGame(); mines.chooseWeapon('mines');
+  const field = mines.getState();
+  field.build.mines = 5;
+  mines.gainXP(18); mines.requestUpgrade(); mines.chooseUpgrade('overdrive');
+  mines.update(0); mines.update(.1);
+  assert.equal(field.mines.length, 2);
+  assert.ok(Math.abs(field.weapons[0].cooldown - .85) < 1e-9);
+  assert.ok(Math.abs(field.mines[0].arm - (mines.MINE_ARM - .1)) < 1e-9);
 });
 
 test('auto aim chooses the nearest live visible enemy and retargets after death', () => {
@@ -294,6 +409,34 @@ test('leaks award no XP; defeat and restart clear the run and upgrade dialog', (
   game.reset(); game.beginRun(); game.gainXP(18); game.requestUpgrade(); game.reset();
   assert.equal(game.getState().phase, 'ready'); assert.equal(game.getState().level, 1);
   assert.equal(Object.keys(game.getState().build).length, 0); assert.equal(game.element('upgrade-modal').hidden, true);
+});
+
+test('defeat reports the lethal hull and actual losses through repairs and Second wind', () => {
+  const game = createGame(19, { storage: {
+    'skyhold-survivor-hangar': JSON.stringify({ owned: { secondWind: true }, equipped: { secondWind: true } })
+  } });
+  game.chooseWeapon('blaster');
+  game.setAutoFire(false);
+  const state = game.getState();
+  const leak = type => { visibleEnemy(game, type, 100, 624); game.update(1 / 60); };
+  leak('drone');
+  state.choices = ['repair']; state.phase = 'upgrade';
+  game.chooseUpgrade('repair');
+  assert.equal(state.health, 100);
+  leak('boss');
+  assert.equal(state.health, 10);
+  assert.equal(game.element('damage-report').hidden, true);
+  leak('tank');
+  assert.equal(state.phase, 'lost');
+  assert.equal(game.element('damage-report').hidden, false);
+  assert.equal(game.element('loss-leak').textContent, '117');
+  assert.equal(game.element('loss-shot').textContent, '0');
+  assert.match(game.element('overlay-text').textContent, /tank leaked for 10 integrity/);
+  assert.ok(state.feed.includes(game.element('overlay-text').textContent));
+  assert.equal(game.getHistory().length, 1);
+  game.element('overlay-replay').listeners.click();
+  assert.equal(game.getState().losses.leak, 0);
+  assert.equal(game.element('damage-report').hidden, true);
 });
 
 test('automatic and manual firing stay at one cycle per second', () => {
@@ -2281,6 +2424,51 @@ test('replaying a lost seed restores the same weapon and hostile field', () => {
   assert.deepEqual(spawnField(game, 8, 4), field);
 });
 
+test('replays compare against the selected score through ties, kills, pause and defeat', () => {
+  const game = createGame();
+  game.chooseWeapon('rad');
+  game.getState().score = 100;
+  game.damageBase(100);
+  assert.equal(game.element('overlay-replay').textContent, 'Replay · beat 100');
+  game.element('overlay-replay').listeners.click();
+  assert.equal(game.element('run-target').hidden, false);
+  assert.equal(game.element('run-target').textContent, 'TO BEAT 100');
+  const kill = () => game.hit(visibleEnemy(game, 'drone', 200, 250), 1000);
+  kill();
+  assert.equal(game.element('run-target').textContent, 'TIED 100');
+  game.togglePause();
+  assert.equal(game.element('replay-result').textContent, 'Replay target 100 · Tied');
+  game.togglePause();
+  kill();
+  assert.equal(game.element('run-target').textContent, 'AHEAD +100');
+  game.damageBase(100);
+  assert.equal(game.element('replay-result').hidden, false);
+  assert.equal(game.element('replay-result').textContent, 'Replay target 100 · 100 ahead');
+
+  const restored = createGame(19, { storage: Object.fromEntries(game.storage) });
+  restored.replayLast();
+  assert.equal(restored.getState().replayScore, 200);
+  restored.damageBase(100);
+  assert.match(restored.element('replay-result').textContent, /200 behind/);
+  restored.element('history').children[2].listeners.click();
+  assert.equal(restored.getState().replayScore, 100, 'an older attempt has its own target');
+  restored.reset(); restored.chooseWeapon('rad');
+  assert.equal(restored.element('run-target').hidden, true);
+  assert.equal(restored.element('replay-result').hidden, true);
+});
+
+test('zero is a replay score but older saves without scores still replay without a target', () => {
+  const game = createGame(19, { storage: {
+    'skyhold-survivor-last': JSON.stringify({ weapon: 'mines', seed: 0, mode: 'seeded' })
+  } });
+  game.replayLast();
+  assert.equal(game.getState().seed, 0);
+  assert.equal(game.element('run-target').hidden, true);
+  game.damageBase(100);
+  game.replayLast();
+  assert.equal(game.element('run-target').textContent, 'TIED 0');
+});
+
 test('a corrupt history save is ignored and the log stays capped', () => {
   const game = createGame(19, { storage: { 'skyhold-survivor-history': '{nope' } });
   assert.deepEqual(game.getHistory(), []);
@@ -2384,7 +2572,7 @@ test('second wind holds one lethal leak, then the next one ends the run', () => 
   assert.equal(game.getState().phase, 'lost');
 });
 
-test('choice reroll redraws level-up offers once per run', () => {
+test('choice reroll saves the charge until it can offer a new option', () => {
   const game = createGame(19, { storage: {
     'skyhold-survivor-hangar': JSON.stringify({ salvage: 0, owned: { reroll: true }, equipped: { reroll: true } })
   } });
@@ -2392,10 +2580,18 @@ test('choice reroll redraws level-up offers once per run', () => {
   game.gainXP(18); game.requestUpgrade();
   assert.equal(game.getState().phase, 'upgrade');
   assert.equal(game.getState().rerolls, 1);
+  assert.equal(game.element('upgrade-reroll').hidden, true);
+  assert.equal(game.rerollChoices(), false);
+  assert.equal(game.getState().rerolls, 1);
+  game.chooseUpgrade('blaster');
+  game.damageBase(10);
+  game.gainXP(30); game.requestUpgrade();
+  const previous = [...game.getState().choices];
   assert.equal(game.element('upgrade-reroll').hidden, false);
   assert.match(game.element('upgrade-reroll').textContent, /R/);
   assert.match(game.element('upgrade-hint').textContent, /REROLL WITH R/);
   assert.equal(game.rerollChoices(), true);
+  assert.ok(game.getState().choices.some(id => !previous.includes(id)));
   assert.equal(game.getState().rerolls, 0);
   assert.equal(game.getState().choices.length, 3);
   assert.equal(game.rerollChoices(), false);
@@ -2420,11 +2616,11 @@ test('weapon cards show a slot number and a short blurb', () => {
   assert.ok(cards[2].title.length > cards[2].children[4].textContent.length);
 });
 
-test('tab cycles weapon cards on the ready screen', () => {
+test('the ready screen leaves Tab free to reach seed, replay and hangar controls', () => {
   const game = createGame();
   let prevented = false;
   game.onGameKeyDown({ code: 'Tab', shiftKey: false, preventDefault() { prevented = true; }, target: { closest: () => null } });
-  assert.equal(prevented, true);
+  assert.equal(prevented, false);
   assert.equal(game.getState().phase, 'ready');
 });
 
@@ -2447,7 +2643,7 @@ test('number keys stay in the seed field while it is focused', () => {
   assert.equal(game.getState().weaponId, null);
 });
 
-test('the battle strip shows score, time, and the live seed', () => {
+test('the battle strip shows score, time, and the live seed', async () => {
   const game = createGame();
   assert.equal(game.element('copy-seed').disabled, true);
   game.element('seed-input').value = 'A1B2C3D4';
@@ -2463,10 +2659,12 @@ test('the battle strip shows score, time, and the live seed', () => {
   assert.equal(game.element('run-seed').textContent, 'SEED A1B2C3D4');
   game.update(1);
   assert.equal(game.element('run-time').textContent, '01:16');
-  assert.match(game.copyCurrentSeed(), /seed=A1B2C3D4/);
-  assert.match(game.copyCurrentSeed(), /weapon=blaster/);
+  assert.equal(await game.copyCurrentSeed(), 'https://example.com/game/?seed=A1B2C3D4&weapon=blaster');
   assert.match(game.element('status').textContent, /Copied share link for seed A1B2C3D4/);
   game.onGameKeyDown({ code: 'KeyC', repeat: false, preventDefault() {}, target: { closest: () => null } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(game.copied.length, 2);
+  assert.equal(game.copied[1], game.copied[0]);
   assert.match(game.element('status').textContent, /Copied share link for seed A1B2C3D4/);
   assert.equal(game.element('copy-seed').textContent, 'Copied');
 });
@@ -2603,7 +2801,7 @@ test('the offline shell refreshes stylesheet edits with the game code', () => {
   const worker = fs.readFileSync(path.join(__dirname, 'sw.js'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
   assert.match(worker, /js\|css\|webmanifest/);
-  assert.match(worker, /skyhold-v67/);
+  assert.match(worker, /skyhold-v70/);
   assert.match(css, /\.run-hud\{[^}]*flex-wrap:wrap/);
 });
 
@@ -2899,6 +3097,13 @@ test('contact, shots, and warden strikes name the integrity cost', () => {
   assert.equal(state.health, 24);
   assert.match(game.element('status').textContent, /shot cost 4 integrity/);
   assert.match(game.element('status').textContent, /integrity is low/i);
+  visibleEnemy(game, 'boss', 150, 624);
+  game.update(1 / 60);
+  assert.equal(game.element('loss-contact').textContent, '3');
+  assert.equal(game.element('loss-shot').textContent, '8');
+  assert.equal(game.element('loss-strike').textContent, '8');
+  assert.equal(game.element('loss-leak').textContent, '24');
+  assert.match(game.element('overlay-text').textContent, /carrier leaked for 24/);
 });
 
 test('the last sortie is remembered and replayable from the ready screen', () => {
@@ -3122,7 +3327,7 @@ test('the first elite drone names itself in the feed', () => {
   assert.equal(game.getState().eliteNoted, false);
 });
 
-test('the survival feed keeps earlier notes after a later event', () => {
+test('the survival feed keeps earlier notes after a later event', async () => {
   const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
   assert.match(html, /id="feed-log"/);
@@ -3141,7 +3346,7 @@ test('the survival feed keeps earlier notes after a later event', () => {
   const earlier = (game.element('feed-log').children || []).map(item => item.textContent).join(' | ');
   assert.match(earlier, /leaked for 7/);
   assert.equal(game.element('feed-log').hidden, false);
-  game.copyCurrentSeed();
+  await game.copyCurrentSeed();
   assert.match(game.element('status').textContent, /Copied share link/);
   const afterCopy = (game.element('feed-log').children || []).map(item => item.textContent).join(' | ');
   assert.match(afterCopy, /shed two shards/);
@@ -3158,13 +3363,13 @@ test('the survival feed keeps earlier notes after a later event', () => {
   assert.equal(game.element('feed-log').hidden, true);
 });
 
-test('a share link opens the named seed or daily field and the URL stays shareable', () => {
+test('a share link opens the named seed or daily field and the URL stays shareable', async () => {
   const seeded = createGame(19, { search: '?seed=CAFEBABE&weapon=CRYO' });
   assert.equal(seeded.getState().phase, 'combat');
   assert.equal(seeded.getState().weaponId, 'cryo');
   assert.equal(seeded.formatSeed(seeded.getState().seed), 'CAFEBABE');
   assert.equal(seeded.location.search, '?seed=CAFEBABE&weapon=cryo');
-  assert.match(seeded.copyCurrentSeed(), /weapon=cryo/);
+  assert.match(await seeded.copyCurrentSeed(), /weapon=cryo/);
   const seedOnly = createGame(19, { search: '?seed=CAFEBABE' });
   assert.equal(seedOnly.getState().phase, 'ready');
   assert.equal(seedOnly.element('seed-input').value, 'CAFEBABE');
@@ -3184,4 +3389,57 @@ test('a share link opens the named seed or daily field and the URL stays shareab
   assert.equal(dailyWeapon.location.search, '?daily=1&weapon=mines');
   dailyWeapon.updateUI();
   assert.match(dailyWeapon.element('run-seed').textContent, /^DAILY [0-9A-F]{8} · (\d+h )?\d+m$/);
+});
+
+test('a random run shares its locked weapon and field even when browser history is unavailable', async () => {
+  const game = createGame(19, { historyBlocked: true });
+  game.chooseWeapon('gravity');
+  assert.equal(game.location.search, '');
+  const link = await game.copyCurrentSeed();
+  assert.equal(link, 'https://example.com/game/?seed=' + game.formatSeed(game.getState().seed) + '&weapon=gravity');
+  const other = createGame(42, { search: new URL(link).search });
+  assert.equal(other.getState().weaponId, 'gravity');
+  assert.deepEqual(spawnField(other), spawnField(game));
+});
+
+test('zero seeds survive sharing, and clipboard failures offer a manual link instead of claiming success', async () => {
+  const game = createGame(19, { clipboard: { async writeText() { throw new Error('Denied'); } } });
+  game.element('seed-input').value = '0';
+  game.element('seed-input').listeners.input();
+  assert.equal(game.location.search, '?seed=00000000');
+  game.chooseWeapon('cryo');
+  assert.equal(game.element('seed-readout').textContent, 'SEED 00000000');
+  assert.equal(game.element('copy-seed').disabled, false);
+  assert.equal(await game.copyCurrentSeed(), '');
+  assert.equal(game.element('copy-seed').textContent, 'Copy link');
+  assert.equal(game.element('share-fallback').hidden, false);
+  assert.equal(game.element('share-fallback').value, 'https://example.com/game/?seed=00000000&weapon=cryo');
+  game.onGameKeyDown({ code: 'KeyC', ctrlKey: true, preventDefault() { throw new Error('Keep native copy'); } });
+  game.reset();
+  assert.equal(game.element('share-fallback').hidden, true);
+  assert.equal(game.location.search, '');
+});
+
+test('an armed daily refreshes at UTC midnight but a running sortie retains its original field', async () => {
+  let now = Date.parse('2026-12-21T23:59:30Z');
+  class Clock extends Date {
+    constructor() { super(now); }
+    static now() { return now; }
+  }
+  const game = createGame(19, { clock: Clock, search: '?daily=1' });
+  game.refreshDailyClock();
+  assert.match(game.element('seed-note').textContent, /2026-12-21.*RESETS IN 1m/);
+  now += 60000;
+  game.refreshDailyClock();
+  assert.match(game.element('seed-note').textContent, /2026-12-22/);
+  game.chooseWeapon('orbit');
+  const seed = game.dailySeed('2026-12-22');
+  assert.equal(game.getState().seed, seed);
+  assert.equal(await game.copyCurrentSeed(), 'https://example.com/game/?daily=1&weapon=orbit');
+  now += 86400000;
+  game.refreshDailyClock();
+  assert.equal(game.getState().day, '2026-12-22');
+  assert.equal(game.getState().seed, seed);
+  assert.equal(game.location.search, '?seed=' + game.formatSeed(seed) + '&weapon=orbit');
+  assert.equal(await game.copyCurrentSeed(), 'https://example.com/game/' + game.location.search);
 });
