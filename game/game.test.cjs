@@ -78,14 +78,17 @@ function createGame(initialSeed = 19, options = {}) {
   function makeElement() {
     const context = makeContext();
     const classes = new Set();
-    return { checked: false, hidden: false, disabled: false, style: {}, dataset: {}, listeners: {}, children: [],
+    return { checked: false, hidden: false, disabled: false, style: {}, dataset: {}, attrs: {}, listeners: {}, children: [],
       classList: {
         add(...names) { names.forEach(name => classes.add(name)); },
         remove(...names) { names.forEach(name => classes.delete(name)); },
         toggle(name) { if (classes.has(name)) classes.delete(name); else classes.add(name); },
         contains(name) { return classes.has(name); }
       },
-      addEventListener(name, handler) { this.listeners[name] = handler; }, setAttribute() {}, focus() {},
+      addEventListener(name, handler) { this.listeners[name] = handler; },
+      setAttribute(name, value) { this.attrs[name] = String(value); },
+      getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null; },
+      focus() {},
       append(...nodes) { this.children.push(...nodes); }, replaceChildren(...nodes) { this.children = nodes; },
       getContext() { return context; },
       getBoundingClientRect() { return { width: 480, height: 680, left: 0, top: 0 }; } };
@@ -106,7 +109,7 @@ function createGame(initialSeed = 19, options = {}) {
   };
   const windowStub = { addEventListener() {}, devicePixelRatio: 1 };
   if (options.audio) windowStub.AudioContext = makeAudioClass(audioLog);
-  const locationStub = { origin: 'https://example.com', search: options.search || '', pathname: '/game/' };
+  const locationStub = { origin: options.origin ?? 'https://example.com', protocol: options.protocol || 'https:', search: options.search || '', pathname: '/game/' };
   const copied = [];
   const clipboard = options.clipboard ?? { async writeText(text) { copied.push(text); } };
   const historyStub = { replaceState(_state, _title, url) {
@@ -130,15 +133,17 @@ function createGame(initialSeed = 19, options = {}) {
     globalThis.game = { reset, beginRun, update, spawn, hit, damageBase, togglePause,
       aimTarget, firePilot, shotPattern, updateUI, gainXP, requestUpgrade, chooseUpgrade, nextLevelXP, upgrades,
       applyChill, applyRad, applyGravity, applyBulletHit, damageOverTime, chillSpeedFactor, cryoShatterGap, cryoBurstRadius, cryoSplashRadius, cryoBurstNow, resolveGravityCollisions, MELTDOWN_SPREAD, RAD_MAX_STACKS, GRAVITY_MAX,
-      openWell, updateWells, wellPullRange, SINGULARITY_WELL_EVERY, SINGULARITY_WELL_LIFE, SINGULARITY_WELL_RADIUS, SINGULARITY_WELL_CORE, SINGULARITY_WELL_RANGE,
+      openWell, updateWells, wellPullRange, wellGrip, WELL_PULL_RADIUS, SINGULARITY_WELL_EVERY, SINGULARITY_WELL_LIFE, SINGULARITY_WELL_RADIUS, SINGULARITY_WELL_CORE, SINGULARITY_WELL_RANGE,
       openZero, updateZeros, soonestZeroNow, ZERO_RADIUS, ZERO_LIFE, ZERO_PULSE, ZERO_PULSE_STACKS, ZERO_BURST_STACKS, ZERO_CAP,
       weapons, WEAPON_IDS, evolutions, EVOLUTION_IDS, upgradeData, fieldSystems, chooseWeapon, activeWeaponId, weaponRank,
-      moveSpeed, leakCost, killScore,
+      moveSpeed, leakCost, killScore, contactCost, shotCost, strikeCost,
       fireVolley, fireRounds, radDps, radRisk, radAimTarget, radStacks, radDpsPerStack, blasterTarget, weaponTarget, arcDamage, blasterDamage, hullScale, leadPoint, haulLead, collisionLead, aimLeadPoint, interceptTime,
       weaponAims, fanPoints, dropMine, detonateMine, mineDamage, mineRadius, mineRank, mineCap, mineFuse, fuseNow, armedBlastNow, oldestChargeNow,
       mineBlastRadius, mineAt, updateMines, MINE_RANKS, MINE_ARM, MINE_CAP, MINE_CAP_MAXED, MINE_ROLL_CAP,
       CLUSTER_SUBS, CLUSTER_RADIUS_FRACTION, CLUSTER_ARM, clusterScatter,
       syncWeapons, pickChoices, draw, spawnType, spawnDelay, spawnOne, threatFor, motionOn, flushShards,
+      medicHeal, medicCatchNow, medicHealRate, medicCanRestore, MEDIC_HEAL_RANGE, MEDIC_THREAT, MEDIC_HEAL_INTERVAL, MEDIC_WINDUP,
+      HOWITZER_WINDUP, HOWITZER_THREAT, HOWITZER_SHOT_DAMAGE,
       setMotion: value => { motionOverride = value; },
       orbitRockCount, orbitRadius, orbitRockPositions, orbitDamage,
       orbitHitInterval, orbitSplashRadius, orbitSplashNow, orbitSplashDamage, orbitRockSpecs, orbitLanes,
@@ -149,7 +154,7 @@ function createGame(initialSeed = 19, options = {}) {
       setHidden: value => { document.hidden = value; }, documentListeners: __documentListeners, storage: __storage,
       getState: () => state, move: (x, y) => { pointer = { x, y }; }, keys, isPaused: () => paused, releaseInputs,
       formatSeed, parseSeed, dailySeed, todayStamp, armDaily, refreshDailyClock, replayLast, replayEntry, weaponRecord,
-      buyDoctrine, toggleDoctrine, rerollChoices, doctrines, salvageFor, repairAmount, sealedLeakCost,
+      buyDoctrine, rankDoctrine, toggleDoctrine, rerollChoices, doctrines, hangarRank, doctrineRank, salvageFor, repairAmount, sealedLeakCost,
       onGameKeyDown, copyCurrentSeed, seedToCopy, weaponSlotFromCode, upgradeSlotFromCode,
       threatEta, requestRestart, setAutoFire, setManualHold, siegeHint, tickRestartConfirm, leakingSoon, leakSpeed, enteringSoon, breachingNow, divingNow, splittingSoon, shedNow, escortedNow, escortHullNow, wardenNow, lateSiegeNow, eliteNow, guardedNow, contactCloseNow, chargedNow, chargeFading, chargeCappedNow, pullingNow, gravityPullRange, gravitySplashRadius, gravityBurstNow, volatileSplashRadius, volatileBurstNow, chilledNow, meltdownVentNow, radCappedNow, arcCorridorNow, mineDropNow, nextMineDrops, mineRest, carrierSpreads, ARC_HALF_WIDTH, hostilesLabel, MAX_ALIVE, FEED_LIMIT, currentPassiveHint, renderLoadout,
       renderUpgradeChoices, nextRankHint,
@@ -370,6 +375,12 @@ test('combat movement stays live while a footer button holds focus', () => {
   visibleEnemy(game, 'tank', 300, 300);
   game.update(1 / 60);
   assert.ok(state.bullets.length > 0, 'Space still fires while a HUD button is focused');
+  game.keys.delete('Space');
+  const slider = game.element('volume'); slider.type = 'range';
+  const afterFooter = state.pilot.x;
+  game.onGameKeyDown({ code: 'KeyA', preventDefault() {}, target: { closest: sel => sel.includes('input') ? slider : null } });
+  game.update(1 / 60);
+  assert.ok(state.pilot.x < afterFooter, 'WASD still moves after the volume slider is focused');
 });
 
 test('queued later bursts are marked above the defender', () => {
@@ -618,7 +629,7 @@ test('3×3 fires three bursts of three parallel bullets every second', () => {
     assert.ok(Math.abs(time - expected) <= 1 / 60 + 1e-9, time + ' vs ' + expected);
   });
   assert.equal(game.element('shot-stat').textContent, '3×3');
-  assert.equal(game.element('shot-total').textContent, '9 bullets per cycle · bursts × parallel bullets · grows with threat');
+  assert.equal(game.element('shot-total').textContent, '9 bullets per cycle · bursts × parallel bullets · grows with threat · tracks a close siege leak, then a winding howitzer, then a restoring medic');
   assert.equal(game.element('rate-stat').textContent, '1 Hz');
 });
 
@@ -1572,6 +1583,27 @@ test('a collapse well does not haul a siege hull toward the outpost', () => {
   const liftedY = lifted.y;
   for (let tick = 0; tick < 20; tick++) game.update(1 / 60);
   assert.ok(lifted.y < liftedY - 4, 'a well above a siege hull still hauls it up the lane');
+});
+
+test('a collapse well hauls lighter hulls harder than a carrier', () => {
+  const pull = type => {
+    const game = createGame(); game.chooseWeapon('gravity'); const state = game.getState(); state.spawnClock = 1e9;
+    game.element('auto-fire').checked = false;
+    state.build = { gravity: game.weapons.gravity.max, blast: 1, singularity: 1 };
+    state.enemies.length = 0;
+    const enemy = visibleEnemy(game, type, 240, 340);
+    enemy.speed = 0; enemy.hp = enemy.maxHp = 1e6; enemy.attackClock = 1e9;
+    game.openWell(240, 180);
+    const start = enemy.y;
+    for (let tick = 0; tick < 20; tick++) game.update(1 / 60);
+    return { moved: start - enemy.y, grip: game.wellGrip(enemy), y: enemy.y };
+  };
+  const tank = pull('tank');
+  const carrier = pull('boss');
+  assert.equal(tank.grip, 1, 'a tank still takes the full well pull');
+  assert.ok(carrier.grip < 1, 'a carrier takes a weaker well grip: ' + carrier.grip);
+  assert.ok(tank.moved > carrier.moved + 4, 'the well hauls the tank farther than the carrier: ' + tank.moved + ' vs ' + carrier.moved);
+  assert.ok(carrier.moved > 4, 'the carrier still lifts up the lane');
 });
 
 test('collapse wells never tick for a base Gravity run and restart clears them', () => {
@@ -2877,6 +2909,30 @@ test('a focused blaster finishes a late carrier before it leaks', () => {
   assert.ok(carrier.y < 623, 'the carrier dies before it leaks');
 });
 
+test('a focused blaster still finishes a late carrier beside a medic', () => {
+  const game = createGame(); game.chooseWeapon('blaster'); const state = game.getState(); state.spawnClock = 1e9;
+  state.build.blaster = game.weapons.blaster.max;
+  state.build.pierce = 1;
+  game.element('auto-fire').checked = true;
+  state.threat = 11; state.enemies.length = 0;
+  const carrier = game.spawn('boss');
+  carrier.x = carrier.originX = 240; carrier.y = 0;
+  carrier.hp = carrier.maxHp - 40;
+  const medic = visibleEnemy(game, 'medic', 250, 20);
+  medic.speed = 0;
+  const escort = visibleEnemy(game, 'drone', 230, 20);
+  escort.speed = 0; escort.hp = escort.maxHp - 16;
+  assert.equal(game.medicCatchNow(carrier), false);
+  assert.equal(game.medicCatchNow(escort), true);
+  assert.equal(game.weaponTarget(), medic, 'a far carrier yields the lock to a restoring medic');
+  let elapsed = 0;
+  while (carrier.hp > 0 && carrier.y <= 623 && elapsed < 50) {
+    game.update(1 / 60); elapsed += 1 / 60;
+  }
+  assert.ok(carrier.hp <= 0, 'a medic beside the carrier does not undo the focused finish');
+  assert.ok(carrier.y < 623, 'the carrier still dies before it leaks');
+});
+
 test('a focused Cryo, belt, mines, or Gravity run finishes a late carrier before it leaks', () => {
   const finish = (weaponId, setup) => {
     const game = createGame(); game.chooseWeapon(weaponId); const state = game.getState();
@@ -3186,6 +3242,145 @@ test('gravity tracks a siege hull so a charged carrier can gather lighter hulls'
   assert.equal(game.weaponTarget(), carrier, 'Singularity keeps the same siege lock');
   game.hit(carrier, carrier.hp);
   assert.equal(game.weaponTarget(), nearer, 'Gravity returns to the nearest hull after the carrier dies');
+  state.enemies.length = 0;
+  const farCarrier = visibleEnemy(game, 'boss', 240, 80);
+  const medic = visibleEnemy(game, 'medic', 220, 140);
+  const wounded = visibleEnemy(game, 'drone', 230, 160);
+  farCarrier.speed = 16; medic.speed = 0; wounded.speed = 0;
+  wounded.hp = wounded.maxHp - 12;
+  assert.equal(game.leakingSoon(farCarrier), false);
+  assert.equal(game.medicCanRestore(medic), true);
+  assert.equal(game.weaponTarget(), farCarrier, 'Gravity keeps the far carrier charged while a medic restores');
+});
+
+test('aimed weapons lock a medic after the siege hull', () => {
+  const game = createGame(); game.chooseWeapon('blaster'); const state = game.getState(); state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  const medic = visibleEnemy(game, 'medic', 240, 80);
+  const nearer = visibleEnemy(game, 'drone', 240, 400);
+  medic.speed = 0; nearer.speed = 0;
+  assert.equal(game.weaponTarget(), medic, 'the beam stays on the medic even when a drone is nearer');
+  const carrier = visibleEnemy(game, 'boss', 240, 120);
+  carrier.speed = 0;
+  assert.equal(game.weaponTarget(), carrier, 'a siege hull still outranks the medic');
+  game.hit(carrier, carrier.hp);
+  assert.equal(game.weaponTarget(), medic, 'the medic lock returns after the carrier dies');
+  game.hit(medic, medic.hp);
+  assert.equal(game.weaponTarget(), nearer, 'aim returns to the nearest hull after the medic dies');
+  const rad = createGame(); rad.chooseWeapon('rad');
+  rad.getState().spawnClock = 1e9;
+  rad.element('auto-fire').checked = false;
+  rad.getState().enemies.length = 0;
+  const healer = visibleEnemy(rad, 'medic', 240, 80);
+  const leaker = visibleEnemy(rad, 'drone', 120, 610);
+  healer.speed = 0; leaker.speed = 0; healer.hp = healer.maxHp = 1000; leaker.hp = leaker.maxHp = 1000;
+  assert.equal(rad.radAimTarget(), leaker, 'rad still hunts the leak risk while a medic is on the field');
+});
+
+test('aimed weapons hunt a restoring medic until the siege hull is close to leaking', () => {
+  const game = createGame(); game.chooseWeapon('blaster'); const state = game.getState(); state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  const carrier = visibleEnemy(game, 'boss', 240, 80);
+  const medic = visibleEnemy(game, 'medic', 220, 140);
+  const wounded = visibleEnemy(game, 'drone', 230, 160);
+  carrier.speed = 16; medic.speed = 0; wounded.speed = 0;
+  wounded.hp = wounded.maxHp - 12;
+  assert.equal(game.leakingSoon(carrier), false);
+  assert.equal(game.medicCanRestore(medic), true);
+  assert.equal(game.weaponTarget(), medic, 'a far carrier yields aim to the restoring medic');
+  carrier.y = 200;
+  assert.equal(game.leakingSoon(carrier), false);
+  assert.equal(game.weaponTarget(), carrier, 'a carrier nearer the outpost keeps the lock');
+  carrier.y = 600;
+  assert.equal(game.leakingSoon(carrier), true);
+  assert.equal(game.weaponTarget(), carrier, 'a close siege leak takes the lock back from the medic');
+  wounded.hp = wounded.maxHp;
+  carrier.y = 80;
+  assert.equal(game.medicCanRestore(medic), false);
+  assert.equal(game.weaponTarget(), carrier, 'a far carrier keeps the lock when the medic is not restoring');
+});
+
+test('aimed weapons hunt a winding howitzer until the siege hull is close to leaking', () => {
+  const game = createGame(); game.chooseWeapon('blaster'); const state = game.getState(); state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  const nearer = visibleEnemy(game, 'drone', 240, 400);
+  const howitzer = visibleEnemy(game, 'howitzer', 240, 160);
+  nearer.speed = 0; howitzer.speed = 0;
+  howitzer.attackClock = 2;
+  assert.equal(game.weaponTarget(), howitzer, 'an idle howitzer outranks nearer trash');
+  const medic = visibleEnemy(game, 'medic', 220, 180);
+  medic.speed = 0;
+  assert.equal(game.weaponTarget(), medic, 'a medic still outranks an idle howitzer');
+  howitzer.telegraph = .2;
+  howitzer.attackClock = .2;
+  assert.equal(game.weaponTarget(), howitzer, 'a winding howitzer outranks the medic');
+  const wounded = visibleEnemy(game, 'drone', 230, 190);
+  wounded.speed = 0; wounded.hp = wounded.maxHp - 12;
+  assert.equal(game.medicCanRestore(medic), true);
+  assert.equal(game.weaponTarget(), howitzer, 'a winding howitzer still outranks a restoring medic');
+  const carrier = visibleEnemy(game, 'boss', 240, 80);
+  carrier.speed = 16;
+  assert.equal(game.leakingSoon(carrier), false);
+  assert.equal(game.weaponTarget(), howitzer, 'a far carrier yields aim to the winding howitzer');
+  game.updateUI();
+  assert.match(game.siegeHint(), /^CARRIER P1 · \d+s · HOWITZER$/);
+  carrier.y = 200;
+  assert.equal(game.leakingSoon(carrier), false);
+  assert.equal(game.weaponTarget(), carrier, 'a carrier nearer the outpost keeps the lock');
+  game.updateUI();
+  assert.match(game.siegeHint(), /^CARRIER P1 · \d+s$/);
+  carrier.y = 600;
+  assert.equal(game.leakingSoon(carrier), true);
+  assert.equal(game.weaponTarget(), carrier, 'a close siege leak takes the lock back from the howitzer');
+});
+
+test('rad hunts the medic when a restore covers the leak-risk burn', () => {
+  const game = createGame(); game.chooseWeapon('rad'); const state = game.getState(); state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  const medic = visibleEnemy(game, 'medic', 200, 480);
+  const leaker = visibleEnemy(game, 'drone', 200, 560);
+  leaker.hp = leaker.maxHp - 12;
+  game.applyRad(medic, 12);
+  game.applyRad(leaker, 1);
+  assert.equal(game.medicCatchNow(leaker), true);
+  assert.ok(game.radDps(leaker) <= game.medicHealRate(leaker), 'one stack is still covered by the restore');
+  assert.equal(game.radAimTarget(), medic, 'rad hunts the medic while the restore covers the burn');
+  assert.equal(game.weaponTarget(), medic, 'rad fire follows that medic lock');
+  game.applyRad(leaker, 8);
+  assert.ok(game.radDps(leaker) > game.medicHealRate(leaker), 'more stacks outpace the restore');
+  assert.equal(game.radAimTarget(), leaker, 'rad returns to the leak risk once the burn outpaces the heal');
+  assert.equal(game.weaponTarget(), leaker, 'rad fire returns to the leak risk');
+});
+
+test('rad hunts a winding howitzer when that shot lands before the leak', () => {
+  const game = createGame(); game.chooseWeapon('rad'); const state = game.getState(); state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  const howitzer = visibleEnemy(game, 'howitzer', 240, 180);
+  const drone = visibleEnemy(game, 'drone', 200, 220);
+  howitzer.speed = 0; drone.speed = 28;
+  howitzer.hp = howitzer.maxHp = 1000; drone.hp = drone.maxHp = 1000;
+  howitzer.telegraph = .3; howitzer.attackClock = .3;
+  assert.equal(game.radAimTarget(), howitzer, 'rad hunts the howitzer while the shot lands before the leak');
+  assert.equal(game.weaponTarget(), howitzer, 'rad fire follows that howitzer lock');
+  game.updateUI();
+  assert.match(game.siegeHint(), /^HOWITZER · \d+s$/);
+  drone.y = 618;
+  assert.equal(game.radAimTarget(), drone, 'rad returns to the leak risk once that leak lands first');
+  howitzer.telegraph = 0; howitzer.attackClock = 2;
+  drone.y = 220;
+  assert.equal(game.radAimTarget(), drone, 'an idle howitzer leaves rad on the leak risk');
+  const carrier = visibleEnemy(game, 'boss', 240, 200);
+  carrier.speed = 16; carrier.attackClock = 1e9;
+  howitzer.telegraph = .3; howitzer.attackClock = .3;
+  drone.y = 220;
+  assert.equal(game.weaponTarget(), howitzer, 'rad still hunts the howitzer while a nearer carrier is not leaking soon');
+  game.updateUI();
+  assert.match(game.siegeHint(), /^CARRIER P1 · \d+s · HOWITZER$/);
 });
 
 test('gravity collisions do not shove a siege hull toward the outpost', () => {
@@ -3624,7 +3819,19 @@ test('early threats keep the original trash mix and later threats add specialist
   assert.equal(third.skiff, undefined); assert.equal(third.lancer, undefined); assert.equal(third.splitter, undefined);
   const later = seen(6);
   assert.equal(later.skiff, undefined);
+  assert.equal(later.medic, undefined);
   assert.ok(later.lancer > 0 && later.splitter > 0);
+  const elites = seen(8);
+  assert.equal(elites.medic, undefined);
+  const late = seen(9);
+  assert.ok(late.medic > 0);
+  assert.ok(late.splitter > 0 && late.lancer > 0);
+  assert.equal(late.howitzer, undefined);
+  const authored = seen(11);
+  assert.equal(authored.howitzer, undefined);
+  const guns = seen(12);
+  assert.ok(guns.howitzer > 0);
+  assert.ok(guns.medic > 0 && guns.splitter > 0 && guns.lancer > 0);
 });
 
 test('spawn pacing holds the early curve and eases after the 300s checkpoint', () => {
@@ -3891,12 +4098,44 @@ test('a hostile shot ring covers the reach that hits the defender', () => {
   assert.ok(state.health < health, 'a defender inside that reach takes the shot');
 });
 
+test('a howitzer fires a telegraphed shot from threat 12', () => {
+  const game = createGame(); game.chooseWeapon('blaster'); const state = game.getState(); state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  const howitzer = visibleEnemy(game, 'howitzer', 240, 180);
+  howitzer.speed = 0;
+  howitzer.attackClock = .2;
+  game.update(1 / 60);
+  assert.ok(howitzer.telegraph > 0, 'the howitzer marks the shot wind-up');
+  const left = Math.max(0, Math.min(1, howitzer.telegraph / game.HOWITZER_WINDUP));
+  const drawn = game.arcs().length;
+  game.draw();
+  const ring = game.arcs().slice(drawn).find(arc => Math.hypot(arc[0], arc[1]) < 1 && Math.abs(arc[2] - (howitzer.radius + 10 + 14 * left)) < .01);
+  assert.ok(ring, 'the howitzer wind-up marks the time left before the shot');
+  const angle = Math.atan2(state.pilot.y - howitzer.y, state.pilot.x - howitzer.x);
+  const muzzleY = howitzer.y + 18;
+  game.draw();
+  const ends = game.lineEnds();
+  const x = howitzer.x + Math.cos(angle) * 220;
+  const y = muzzleY + Math.sin(angle) * 220;
+  assert.ok(ends.some(end => Math.hypot(end[0] - x, end[1] - y) < 1), 'the howitzer marks the coming shot');
+  howitzer.attackClock = .01;
+  game.update(.02);
+  const shot = state.bullets.find(bullet => bullet.enemy);
+  assert.ok(shot, 'the howitzer fires a hostile shot');
+  assert.equal(shot.damage, 4);
+  assert.match(game.element('status').textContent, /A howitzer entered the lane/);
+});
+
 test('draw renders specialist hulls, a warden strike, and hostile diamonds without throwing', () => {
   const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
   state.enemies.length = 0;
   visibleEnemy(game, 'lancer', 200, 280).telegraph = .2;
   visibleEnemy(game, 'splitter', 300, 240);
   visibleEnemy(game, 'shard', 340, 260);
+  visibleEnemy(game, 'medic', 120, 220);
+  const howitzer = visibleEnemy(game, 'howitzer', 360, 200);
+  howitzer.telegraph = .25;
   const elite = visibleEnemy(game, 'drone', 160, 200); elite.elite = true;
   const warden = game.spawn('warden');
   warden.x = warden.originX = 240; warden.y = 150;
@@ -4120,6 +4359,11 @@ test('hangar doctrines are bought with salvage and persist', () => {
   const saved = JSON.parse(game.storage.get('skyhold-survivor-hangar'));
   assert.equal(saved.owned.reroll, true);
   assert.equal(saved.salvage, 40);
+  const rerollRow = game.element('hangar').children.find(row => row.children[1].children[0].textContent === 'Choice reroll');
+  assert.equal(rerollRow.children[2].children[0].getAttribute('aria-label'), 'Unequip Choice reroll');
+  assert.equal(rerollRow.children[2].children[1].getAttribute('aria-label'), 'Rank Choice reroll to 2 for 100 salvage');
+  const windRow = game.element('hangar').children.find(row => row.children[1].children[0].textContent === 'Second wind');
+  assert.equal(windRow.children[2].children[0].getAttribute('aria-label'), 'Buy Second wind for 120 salvage');
 });
 
 test('scavenger adds XP on a free run and stays off the daily field', () => {
@@ -4131,15 +4375,15 @@ test('scavenger adds XP on a free run and stays off the daily field', () => {
   assert.equal(free.getState().xp, 6);
   const daily = createGame(19, { storage: { 'skyhold-survivor-hangar': hangar } });
   daily.armDaily();
-  assert.ok(daily.element('hangar').children.map(row => row.children[2].textContent).includes('Daily off'));
+  assert.ok(daily.element('hangar').children.map(row => row.children[2].children[0].textContent).includes('Daily off'));
   daily.armDaily();
-  assert.ok(daily.element('hangar').children.map(row => row.children[2].textContent).includes('Equipped'));
+  assert.ok(daily.element('hangar').children.map(row => row.children[2].children[0].textContent).includes('Equipped'));
   daily.armDaily();
   daily.chooseWeapon('blaster');
   const other = visibleEnemy(daily, 'drone', 200, 250);
   daily.hit(other, 1000);
   assert.equal(daily.getState().xp, 5);
-  const hangarButtons = daily.element('hangar').children.map(row => row.children[2].textContent);
+  const hangarButtons = daily.element('hangar').children.map(row => row.children[2].children[0].textContent);
   assert.ok(hangarButtons.includes('Daily off'));
 });
 
@@ -4194,9 +4438,16 @@ test('weapon cards show a slot number and a short blurb', () => {
   assert.equal(cards[0].children[0].textContent, '1');
   assert.equal(cards[5].children[0].textContent, '6');
   assert.match(game.element('overlay-text').textContent, /including the numpad/);
+  assert.match(game.element('overlay-text').textContent, /aimed cards name the siege, howitzer, and medic lock/);
   assert.match(cards[0].children[4].textContent, /Arc laser/);
   assert.match(cards[0].children[4].textContent, /Pairs with Phase rounds/);
+  assert.match(cards[0].children[4].textContent, /Tracks a close siege leak, then a winding howitzer, then a restoring medic/);
   assert.match(cards[1].children[4].textContent, /Pairs with Volatile rounds/);
+  assert.match(cards[1].children[4].textContent, /Tracks a siege hull so a charged carrier can gather lighter hulls/);
+  assert.match(cards[2].children[4].textContent, /Tracks a close siege leak, then a winding howitzer, then a restoring medic/);
+  assert.match(cards[3].children[4].textContent, /covering medic/);
+  assert.match(cards[3].children[4].textContent, /winding howitzer/);
+  assert.match(cards[5].children[4].textContent, /Faces the lead, tracking a close siege leak, then a winding howitzer, then a restoring medic/);
   assert.ok(cards[2].title.length > cards[2].children[4].textContent.length);
 });
 
@@ -4528,7 +4779,7 @@ test('the offline shell refreshes stylesheet edits with the game code', () => {
   const worker = fs.readFileSync(path.join(__dirname, 'sw.js'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
   assert.match(worker, /js\|css\|webmanifest/);
-  assert.match(worker, /skyhold-v164/);
+  assert.match(worker, /skyhold-v186/);
   assert.match(css, /\.run-hud\{[^}]*flex-wrap:wrap/);
 });
 
@@ -4693,6 +4944,30 @@ test('the battle strip warns when the next threat brings a carrier or warden', (
   visibleEnemy(game, 'warden', 240, 160);
   game.updateUI();
   assert.equal(game.element('run-siege').textContent, 'WARDEN P1 · 39s');
+  game.getState().enemies.length = 0;
+  const medic = visibleEnemy(game, 'medic', 240, 160);
+  game.updateUI();
+  assert.match(game.siegeHint(), /^MEDIC · \d+s$/);
+  assert.match(game.element('run-siege').textContent, /^MEDIC · \d+s$/);
+  const farCarrier = visibleEnemy(game, 'boss', 240, 80);
+  game.updateUI();
+  assert.match(game.siegeHint(), /^CARRIER P1 · \d+s$/);
+  const wounded = visibleEnemy(game, 'drone', 250, 170);
+  wounded.hp = wounded.maxHp - 12;
+  game.updateUI();
+  assert.match(game.siegeHint(), /^CARRIER P1 · \d+s · MEDIC$/);
+  farCarrier.y = 200;
+  game.updateUI();
+  assert.match(game.siegeHint(), /^CARRIER P1 · \d+s$/, 'a carrier nearer the outpost drops the medic mark');
+  farCarrier.y = 600;
+  game.updateUI();
+  assert.match(game.siegeHint(), /^CARRIER P1 · \d+s$/);
+  game.getState().enemies.length = 0;
+  const howitzer = visibleEnemy(game, 'howitzer', 240, 160);
+  howitzer.telegraph = .2; howitzer.attackClock = .2;
+  game.updateUI();
+  assert.match(game.siegeHint(), /^HOWITZER · \d+s$/);
+  assert.match(game.element('run-siege').textContent, /^HOWITZER · \d+s$/);
 });
 
 test('pause and defeat keep the field visible and restart stays on the battlefield', () => {
@@ -5084,6 +5359,21 @@ test('the field manual groups play notes into scannable sections', () => {
   assert.match(html, /<h3>Tells<\/h3>/);
   assert.match(html, /<h3>Feed<\/h3>/);
   assert.match(html, /marks OVER/);
+  assert.match(html, /medics restore nearby wounded hulls from threat 9, except a carrier, warden, or howitzer/);
+  assert.match(html, /Howitzers join from threat 12, mark the coming shot from the muzzle, and fire after that wind-up/);
+  assert.match(html, /While that hull is still farther away, a closer winding howitzer comes first, then a closer restoring medic/);
+  assert.match(html, /If that restore covers the current burn, Rad hunts the medic/);
+  assert.match(html, /If a winding howitzer shot lands before that leak, Rad hunts the howitzer/);
+  assert.match(html, /A winding howitzer marks the strip while no siege hull is on the field, while a farther siege hull shares the field with that howitzer, and while Rad is hunting that howitzer/);
+  assert.match(html, /A live medic marks the strip while no siege hull or winding howitzer is on the field, while a farther siege hull shares the field with a restoring medic, and while Rad is hunting that medic/);
+  assert.match(html, /A howitzer wind-up marks the time left before the shot/);
+  assert.match(html, /Dampers cut contact hits/);
+  assert.match(html, /Screens cut hostile shots/);
+  assert.match(html, /Braces cut warden strikes/);
+  assert.match(html, /A medic wind-up marks the time left before the restore/);
+  assert.match(html, /A restore plays a short tone/);
+  assert.match(html, /A local file copies the seed alone/);
+  assert.match(html, /Aimed cards name the siege, howitzer, and medic lock/);
   assert.match(html, /Scavenger grants extra XP/);
   assert.match(html, /Second wind holds a lethal hit at 10 integrity/);
   assert.match(css, /\.controls \.manual h3/);
@@ -5262,10 +5552,19 @@ test('field systems stay closed until the weapon evolves, then fill empty level-
   assert.ok(systemRow);
   assert.equal(systemRow.children[2].textContent, 'RANK 1 / 3');
   state.build.thrusters = 3; state.build.bulkheads = 3; state.build.bounty = 3;
+  const late = game.pickChoices();
+  assert.equal(late.includes('overdrive'), true);
+  assert.equal(late.filter(id => game.fieldSystems[id]).length, 2);
+  assert.ok(late.every(id => id === 'overdrive' || ['dampers', 'screens', 'braces'].includes(id)));
+  state.build.dampers = 3;
+  assert.deepEqual([...game.pickChoices()].sort(), ['braces', 'overdrive', 'screens']);
+  state.build.screens = 3;
+  assert.deepEqual([...game.pickChoices()].sort(), ['braces', 'overdrive']);
+  state.build.braces = 3;
   assert.deepEqual([...game.pickChoices()], ['overdrive']);
 });
 
-test('thrusters, bulkheads, and bounty change speed, ordinary leaks, and kill score', () => {
+test('thrusters, bulkheads, bounty, dampers, screens, and braces change speed, leaks, score, contact, shots, and strikes', () => {
   const game = createGame();
   game.chooseWeapon('blaster');
   const state = game.getState();
@@ -5293,6 +5592,67 @@ test('thrusters, bulkheads, and bounty change speed, ordinary leaks, and kill sc
   game.hit(prey, 1000);
   assert.equal(state.score - before, game.killScore({ xp: 5 }));
   assert.equal(game.killScore({ xp: 5 }), 110);
+
+  assert.equal(game.contactCost(), 3, 'threat-side contact stays 3 without Dampers');
+  state.build.dampers = 1;
+  assert.equal(game.contactCost(), 2);
+  state.enemies.length = 0;
+  state.pilot.hitTimer = 0;
+  const ram = visibleEnemy(game, 'drone', state.pilot.x, state.pilot.y);
+  const health = state.health;
+  game.update(1 / 60);
+  assert.equal(state.health, health - 2);
+  assert.match(game.element('status').textContent, /took 2 integrity/);
+  state.build.dampers = 3;
+  assert.equal(game.contactCost(), 1, 'Dampers never drop a contact hit below 1');
+  state.enemies.length = 0;
+  state.pilot.hitTimer = 0;
+  visibleEnemy(game, 'drone', state.pilot.x, state.pilot.y);
+  game.update(1 / 60);
+  assert.equal(state.health, health - 3);
+  assert.match(game.element('status').textContent, /took 1 integrity/);
+
+  assert.equal(game.shotCost(4), 4, 'hostile shots stay authored without Screens');
+  state.build.screens = 1;
+  assert.equal(game.shotCost(4), 3);
+  state.enemies.length = 0;
+  state.pilot.hitTimer = 0;
+  const shotHealth = state.health;
+  state.bullets.push({ x: state.pilot.x, y: state.pilot.y, vx: 0, vy: 0, enemy: true, radius: 6, color: '#ffd36a', life: 1, damage: 4 });
+  game.update(1 / 60);
+  assert.equal(state.health, shotHealth - 3);
+  assert.match(game.element('status').textContent, /shot cost 3 integrity/);
+  state.build.screens = 3;
+  assert.equal(game.shotCost(4), 1, 'Screens never drop a hostile shot below 1');
+  assert.equal(game.shotCost(5), 2);
+  state.build.screens = 1;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  state.bullets.length = 0;
+  state.pilot.hitTimer = 0;
+  const gunHealth = state.health;
+  const gun = visibleEnemy(game, 'howitzer', state.pilot.x, state.pilot.y - 80);
+  gun.speed = 0;
+  gun.attackClock = .01;
+  game.update(.5);
+  assert.ok(state.health < gunHealth, 'a live howitzer shot still hits');
+  assert.equal(state.health, gunHealth - 3, 'Screens cut a howitzer shot');
+  assert.match(game.element('status').textContent, /shot cost 3 integrity/);
+
+  assert.equal(game.strikeCost(), 8, 'warden strikes stay 8 without Braces');
+  state.build.braces = 1;
+  assert.equal(game.strikeCost(), 7);
+  state.enemies.length = 0;
+  state.pilot.hitTimer = 0;
+  const strikeHealth = state.health;
+  const warden = game.spawn('warden');
+  warden.x = warden.originX = 240; warden.y = 150;
+  warden.strike = { x: state.pilot.x, y: state.pilot.y, life: .01 };
+  game.update(1 / 60);
+  assert.equal(state.health, strikeHealth - 7);
+  assert.match(game.element('status').textContent, /warden strike cost 7 integrity/);
+  state.build.braces = 3;
+  assert.equal(game.strikeCost(), 5);
 });
 
 test('spotter, field kit, and sealant stay off the daily field and spend salvage', () => {
@@ -5326,7 +5686,7 @@ test('spotter, field kit, and sealant stay off the daily field and spend salvage
   free.getState().spawnClock = 1e9;
   const carrier = visibleEnemy(free, 'boss', 240, 200);
   assert.equal(free.sealedLeakCost(carrier), carrier.damage);
-  assert.equal(free.getState().sealant, true);
+  assert.equal(free.getState().sealant, 1);
   carrier.hp = 0;
   const first = visibleEnemy(free, 'drone', 200, 624);
   free.update(1 / 60);
@@ -5365,4 +5725,251 @@ test('choice reroll can swap a field system after evolution', () => {
   assert.ok(state.choices.some(id => !previous.includes(id)));
   assert.equal(state.choices.includes('overdrive'), true);
   assert.equal(state.rerolls, 0);
+});
+
+test('hangar doctrines rank to 4 and then stop spending salvage', () => {
+  const game = createGame(19, { storage: {
+    'skyhold-survivor-hangar': JSON.stringify({ salvage: 720, owned: { scavenger: true }, equipped: { scavenger: true }, ranks: { scavenger: 1 } })
+  } });
+  assert.equal(game.rankDoctrine('scavenger'), true);
+  assert.equal(game.rankDoctrine('scavenger'), true);
+  assert.equal(game.rankDoctrine('scavenger'), true);
+  assert.equal(game.hangarRank('scavenger'), 4);
+  assert.equal(game.getHangar().salvage, 0);
+  assert.equal(game.rankDoctrine('scavenger'), false);
+  assert.equal(game.hangarRank('scavenger'), 4);
+  game.chooseWeapon('blaster');
+  const prey = visibleEnemy(game, 'boss', 240, 220);
+  prey.xp = 80;
+  game.hit(prey, 100000);
+  assert.equal(game.getState().xp, 100, 'scavenger rank 4 grants 25% extra XP');
+  const daily = createGame(19, { storage: {
+    'skyhold-survivor-hangar': JSON.stringify({ salvage: 0, owned: { scavenger: true }, equipped: { scavenger: true }, ranks: { scavenger: 4 } })
+  } });
+  daily.armDaily();
+  daily.chooseWeapon('blaster');
+  const dailyPrey = visibleEnemy(daily, 'boss', 240, 220);
+  dailyPrey.xp = 80;
+  daily.hit(dailyPrey, 100000);
+  assert.equal(daily.getState().xp, 80, 'rank 4 scavenger stays off the daily field');
+});
+
+test('legacy hangar saves stay at rank 1 and ranking spends salvage', () => {
+  const legacy = createGame(19, { storage: {
+    'skyhold-survivor-hangar': JSON.stringify({ salvage: 200, owned: { scavenger: true }, equipped: { scavenger: true } })
+  } });
+  assert.equal(legacy.hangarRank('scavenger'), 1);
+  assert.equal(legacy.rankDoctrine('scavenger'), true);
+  assert.equal(legacy.hangarRank('scavenger'), 2);
+  assert.equal(legacy.getHangar().salvage, 40);
+  assert.equal(legacy.rankDoctrine('scavenger'), false);
+  const saved = JSON.parse(legacy.storage.get('skyhold-survivor-hangar'));
+  assert.equal(saved.ranks.scavenger, 2);
+
+  legacy.chooseWeapon('blaster');
+  const prey = visibleEnemy(legacy, 'boss', 240, 220);
+  prey.xp = 80;
+  legacy.hit(prey, 100000);
+  assert.equal(legacy.getState().xp, 92);
+});
+
+test('ranked doctrines strengthen free runs and stay off the daily field', () => {
+  const hangar = JSON.stringify({
+    salvage: 0,
+    owned: { reroll: true, secondWind: true, spotter: true, fieldKit: true, sealant: true },
+    equipped: { reroll: true, secondWind: true, spotter: true, fieldKit: true, sealant: true },
+    ranks: { reroll: 2, secondWind: 2, spotter: 2, fieldKit: 2, sealant: 2 }
+  });
+  const free = createGame(19, { storage: { 'skyhold-survivor-hangar': hangar } });
+  free.chooseWeapon('blaster');
+  assert.equal(free.getState().rerolls, 2);
+  assert.equal(free.getState().secondWind, 2);
+  assert.equal(free.getState().sealant, 2);
+  assert.equal(free.repairAmount(), 58);
+  assert.match(free.element('run-kit').textContent, /REROLL 2/);
+  assert.match(free.element('run-kit').textContent, /WIND 2/);
+  assert.match(free.element('run-kit').textContent, /SPOTTER 2/);
+  assert.match(free.element('run-kit').textContent, /KIT 2/);
+  assert.match(free.element('run-kit').textContent, /SEAL 2/);
+  const tank = visibleEnemy(free, 'tank', 180, 510);
+  assert.equal(free.leakingSoon(tank), true);
+  free.damageBase(1000);
+  assert.equal(free.getState().health, 10);
+  free.damageBase(1000);
+  assert.equal(free.getState().health, 10);
+  free.damageBase(1000);
+  assert.equal(free.getState().phase, 'lost');
+
+  const leaks = createGame(19, { storage: { 'skyhold-survivor-hangar': hangar } });
+  leaks.chooseWeapon('blaster');
+  leaks.getState().spawnClock = 1e9;
+  const first = visibleEnemy(leaks, 'drone', 200, 624);
+  leaks.update(1 / 60);
+  assert.equal(leaks.getState().health, 96);
+  const second = visibleEnemy(leaks, 'drone', 210, 624);
+  leaks.update(1 / 60);
+  assert.equal(leaks.getState().health, 92);
+  const third = visibleEnemy(leaks, 'drone', 220, 624);
+  leaks.update(1 / 60);
+  assert.equal(leaks.getState().health, 85);
+
+  const daily = createGame(19, { storage: { 'skyhold-survivor-hangar': hangar } });
+  daily.armDaily();
+  daily.chooseWeapon('blaster');
+  assert.equal(daily.getState().rerolls, 0);
+  assert.equal(daily.repairAmount(), 35);
+  const slow = visibleEnemy(daily, 'tank', 180, 510);
+  assert.equal(daily.leakingSoon(slow), false);
+});
+
+test('ranking a doctrine during a sortie applies on the next run', () => {
+  const game = createGame(19, { storage: {
+    'skyhold-survivor-hangar': JSON.stringify({ salvage: 100, owned: { reroll: true }, equipped: { reroll: true } })
+  } });
+  game.chooseWeapon('blaster');
+  assert.equal(game.getState().rerolls, 1);
+  assert.equal(game.rankDoctrine('reroll'), true);
+  assert.equal(game.getState().rerolls, 1);
+  assert.match(game.element('status').textContent, /next sortie/);
+  game.damageBase(1000);
+  game.reset();
+  game.chooseWeapon('blaster');
+  assert.equal(game.getState().rerolls, 2);
+  assert.equal(game.hangarRank('reroll'), 2);
+});
+
+test('a medic restores nearby wounded hulls and stays out before threat 9', () => {
+  const game = createGame();
+  game.chooseWeapon('blaster');
+  game.element('auto-fire').checked = false;
+  const state = game.getState();
+  state.spawnClock = 1e9;
+  const medic = visibleEnemy(game, 'medic', 240, 220);
+  const wounded = visibleEnemy(game, 'drone', 250, 230);
+  wounded.hp = wounded.maxHp - 20;
+  const healthy = visibleEnemy(game, 'runner', 400, 230);
+  medic.hp = medic.maxHp - 12;
+  medic.attackClock = .01;
+  assert.equal(game.medicCatchNow(wounded), true);
+  assert.equal(game.medicCatchNow(healthy), false);
+  assert.equal(game.medicCatchNow(medic), false);
+  game.update(.02);
+  assert.equal(wounded.hp, wounded.maxHp - 20 + game.medicHeal());
+  assert.equal(healthy.hp, healthy.maxHp);
+  assert.equal(medic.hp, medic.maxHp - 12);
+  const howitzer = visibleEnemy(game, 'howitzer', 230, 210);
+  howitzer.hp = howitzer.maxHp - 18;
+  assert.equal(game.medicCatchNow(howitzer), false, 'a medic does not catch a wounded howitzer');
+  medic.attackClock = .01;
+  game.update(.02);
+  assert.equal(howitzer.hp, howitzer.maxHp - 18, 'a medic does not restore a howitzer');
+  assert.match(game.element('status').textContent, /medic restored/i);
+  assert.ok(state.feed.some(note => /medic entered/i.test(note)));
+  const drawn = game.arcs().length;
+  game.draw();
+  const ring = game.arcs().slice(drawn).find(arc => Math.hypot(arc[0] - wounded.x, arc[1] - wounded.y) < 1 && Math.abs(arc[2] - (wounded.radius + 50)) < .01);
+  assert.ok(ring, 'a wounded hull a medic can restore keeps a catch ring');
+});
+
+test('a medic restore plays a short tone', () => {
+  const game = createGame(19, { audio: true });
+  game.chooseWeapon('blaster');
+  game.element('auto-fire').checked = false;
+  const state = game.getState();
+  state.spawnClock = 1e9;
+  state.enemies.length = 0;
+  const medic = visibleEnemy(game, 'medic', 240, 220);
+  const wounded = visibleEnemy(game, 'drone', 250, 230);
+  wounded.hp = wounded.maxHp - 20;
+  medic.attackClock = .01;
+  game.audioLog.length = 0;
+  game.update(.02);
+  assert.equal(wounded.hp, wounded.maxHp - 20 + game.medicHeal());
+  assert.ok(game.audioLog.some(entry => entry.kind === 'osc'), 'a medic restore plays a tone');
+  const voices = game.audioLog.length;
+  wounded.hp = wounded.maxHp - 20;
+  medic.attackClock = .01;
+  game.update(.02);
+  assert.equal(game.audioLog.length, voices, 'a second restore inside the gap stays silent');
+});
+
+test('a medic wind-up marks the time left before the restore', () => {
+  const game = createGame();
+  game.chooseWeapon('blaster');
+  game.element('auto-fire').checked = false;
+  const state = game.getState();
+  state.spawnClock = 1e9;
+  const medic = visibleEnemy(game, 'medic', 240, 220);
+  const wounded = visibleEnemy(game, 'drone', 250, 230);
+  wounded.hp = wounded.maxHp - 20;
+  medic.speed = 0; wounded.speed = 0;
+  medic.attackClock = game.MEDIC_WINDUP;
+  game.update(1 / 60);
+  assert.ok(medic.telegraph > 0, 'a medic about to restore marks the wind-up');
+  assert.equal(game.medicCanRestore(medic), true);
+  const left = Math.max(0, Math.min(1, medic.telegraph / game.MEDIC_WINDUP));
+  const drawn = game.arcs().length;
+  game.draw();
+  const ring = game.arcs().slice(drawn).find(arc => Math.hypot(arc[0], arc[1]) < 1 && Math.abs(arc[2] - (medic.radius + 10 + 14 * left)) < .01);
+  assert.ok(ring, 'the medic wind-up marks the time left before the restore');
+  medic.attackClock = .01;
+  game.update(.02);
+  assert.equal(medic.telegraph, 0);
+  wounded.hp = wounded.maxHp;
+  medic.attackClock = game.MEDIC_WINDUP / 2;
+  game.update(1 / 60);
+  assert.equal(medic.telegraph, 0, 'a medic with no wounded hull nearby stays unmarked');
+});
+
+test('a medic restore keeps a radiation finish mark off while the heal covers it', () => {
+  const game = createGame(); game.chooseWeapon('rad'); const state = game.getState(); state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  const tank = visibleEnemy(game, 'tank', 240, 220);
+  tank.speed = 22; tank.hp = 40; tank.maxHp = 170;
+  game.applyRad(tank, 1);
+  assert.ok(game.radRisk(tank).die < game.radRisk(tank).reach, 'one stack still finishes this wounded tank');
+  const medic = visibleEnemy(game, 'medic', 250, 230);
+  medic.speed = 0;
+  assert.equal(game.medicCatchNow(tank), true);
+  assert.ok(game.medicHealRate(tank) > game.radDps(tank), 'the restore covers one radiation stack');
+  assert.ok(game.radRisk(tank).die >= game.radRisk(tank).reach, 'the medic keeps the hull from dying on radiation alone');
+  const drawn = game.arcs().length;
+  game.draw();
+  const finish = game.arcs().slice(drawn).find(arc => Math.hypot(arc[0] - tank.x, arc[1] - tank.y) < 1 && Math.abs(arc[2] - (tank.radius + 38)) < .01);
+  assert.equal(finish, undefined, 'a medic restore keeps the radiation finish ring off');
+});
+
+test('a medic leaves a wounded carrier, warden, and howitzer unrestored', () => {
+  const game = createGame();
+  game.chooseWeapon('blaster');
+  game.element('auto-fire').checked = false;
+  const state = game.getState();
+  state.spawnClock = 1e9;
+  const medic = visibleEnemy(game, 'medic', 240, 220);
+  const carrier = visibleEnemy(game, 'boss', 250, 230);
+  const warden = visibleEnemy(game, 'warden', 230, 230);
+  const howitzer = visibleEnemy(game, 'howitzer', 245, 225);
+  carrier.hp = carrier.maxHp - 40;
+  warden.hp = warden.maxHp - 40;
+  howitzer.hp = howitzer.maxHp - 18;
+  medic.speed = 0; carrier.speed = 0; warden.speed = 0; howitzer.speed = 0;
+  medic.attackClock = .01;
+  assert.equal(game.medicCatchNow(carrier), false);
+  assert.equal(game.medicCatchNow(warden), false);
+  assert.equal(game.medicCatchNow(howitzer), false);
+  assert.equal(game.medicCanRestore(medic), false);
+  game.update(.02);
+  assert.equal(carrier.hp, carrier.maxHp - 40);
+  assert.equal(warden.hp, warden.maxHp - 40);
+  assert.equal(howitzer.hp, howitzer.maxHp - 18);
+  assert.equal(medic.telegraph, 0);
+});
+
+test('a local file copies the seed alone', async () => {
+  const game = createGame(19, { protocol: 'file:', origin: 'file://' });
+  game.chooseWeapon('blaster');
+  const seed = game.formatSeed(game.getState().seed);
+  assert.equal(await game.copyCurrentSeed(), seed);
+  assert.equal(game.location.search, '');
 });

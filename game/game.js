@@ -51,8 +51,10 @@
   };
   // Per-key rate limits in seconds. A mass kill or a belted field must not stack a dozen
   // voices into one frame.
-  const SFX_GAP = { shot: .04, kill: .03, hit: .09, ui: .08, shatter: .05, mine: .05, blast: .07, zero: .08 };
-  const SFX_KILL_PITCH = { drone: 150, runner: 220, tank: 110, lancer: 200, splitter: 130, shard: 240, boss: 70 };
+  const SFX_GAP = { shot: .04, kill: .03, hit: .09, ui: .08, shatter: .05, mine: .05, blast: .07, zero: .08, heal: .2 };
+  const SFX_KILL_PITCH = { drone: 150, runner: 220, tank: 110, lancer: 200, splitter: 130, medic: 140, howitzer: 120, shard: 240, boss: 70 };
+  const MEDIC_THREAT = 9, MEDIC_HEAL_RANGE = 92, MEDIC_HEAL = 10, MEDIC_HEAL_INTERVAL = 2.4, MEDIC_WINDUP = .5;
+  const HOWITZER_THREAT = 12, HOWITZER_WINDUP = .55, HOWITZER_INTERVAL = 2.8, HOWITZER_SHOT_SPEED = 155, HOWITZER_SHOT_DAMAGE = 4, HOWITZER_MUZZLE = 18;
   // One unified weapon system. A run locks exactly one of six weapons; its rank lives in
   // state.build[weaponId] and its evolution replaces the base at max rank plus one paired
   // passive. Passives are shared by every weapon, so the level-up pool is passives plus
@@ -72,11 +74,14 @@
   // After the locked weapon evolves, these fill any empty level-up slot. They never
   // replace the weapon track, rounds, repair, or Overdrive, so the authored early
   // pool stays the same and a late sheet still has a real choice.
-  const BASE_MOVE_SPEED = 270, THRUSTER_STEP = .12, BULKHEAD_CUT = 1, BOUNTY_STEP = .1;
+  const BASE_MOVE_SPEED = 270, THRUSTER_STEP = .12, BULKHEAD_CUT = 1, BOUNTY_STEP = .1, CONTACT_DAMAGE = 3, DAMPER_CUT = 1, SCREEN_CUT = 1, STRIKE_DAMAGE = 8, BRACE_CUT = 1;
   const fieldSystems = {
     thrusters: { name: 'Thrusters', icon: '⇈', max: 3, description: 'The defender moves faster. Mines inherit the extra momentum.' },
     bulkheads: { name: 'Bulkheads', icon: '▣', max: 3, description: 'Ordinary leaks cost less integrity. A siege hull still hits for its full damage.' },
-    bounty: { name: 'Bounty', icon: '✪', max: 3, description: 'Each kill pays more score. Replay targets count the boosted total.' }
+    bounty: { name: 'Bounty', icon: '✪', max: 3, description: 'Each kill pays more score. Replay targets count the boosted total.' },
+    dampers: { name: 'Dampers', icon: '◇', max: 3, description: 'Contact hits cost less integrity, never below 1.' },
+    screens: { name: 'Screens', icon: '▢', max: 3, description: 'Hostile shots cost less integrity, never below 1.' },
+    braces: { name: 'Braces', icon: '⬡', max: 3, description: 'Warden strikes cost less integrity, never below 1.' }
   };
   const FIELD_SYSTEM_IDS = Object.keys(fieldSystems);
   // `interval` is seconds between activations; `fire` mutates the world. Rank scaling is
@@ -86,16 +91,16 @@
   const weapons = {
     blaster: {
       name: 'Blaster', icon: '✦', tag: 'PHYSICAL', max: 5, interval: 1,
-      blurb: 'Aimed bursts that widen each rank. Evolves into the Arc laser.',
-      description: 'Aimed bursts. Ranks 1→5 widen the volley 1×1, 1×2, 2×2, 2×3, 3×3. Rounds grow with threat. Evolves into the Arc laser.',
+      blurb: 'Aimed bursts that widen each rank. Tracks a close siege leak, then a winding howitzer, then a restoring medic. Evolves into the Arc laser.',
+      description: 'Aimed bursts. Ranks 1→5 widen the volley 1×1, 1×2, 2×2, 2×3, 3×3. Rounds grow with threat. Tracks a close siege leak, then a winding howitzer, then a restoring medic. Evolves into the Arc laser.',
       fire(weapon, target) {
         if (firePattern(weapon, target, 'blaster', fireInterval())) shotSound('blaster');
       }
     },
     gravity: {
       name: 'Gravity', icon: '◉', tag: 'GRAVITY', max: 5, interval: 1,
-      blurb: 'Charged rounds pull enemies together until they crush. Tracks a siege hull.',
-      description: 'Aimed rounds charge enemies; ranks widen the volley and add bursts. Charged enemies pull each other together, collide as solid bodies, and crush on contact. Pull and separation keep every body inside the lane, and sway stays on the portrait at that edge. A siege hull holds its lane when a charged hull or a collision would haul it toward the outpost. While a siege hull is on the field, aim stays on that hull so a charged carrier can gather lighter hulls.',
+      blurb: 'Charged rounds pull enemies together until they crush. Tracks a siege hull so a charged carrier can gather lighter hulls.',
+      description: 'Aimed rounds charge enemies; ranks widen the volley and add bursts. Charged enemies pull each other together, collide as solid bodies, and crush on contact. Pull and separation keep every body inside the lane, and sway stays on the portrait at that edge. A siege hull holds its lane when a charged hull or a collision would haul it toward the outpost. While a siege hull is on the field, aim stays on that hull so a charged carrier can gather lighter hulls. A medic comes next, then a howitzer, then the nearest hull.',
       fire(weapon, target) {
         if (!firePattern(weapon, target, 'gravity', 1)) return false;
         shotSound('gravity');
@@ -104,16 +109,16 @@
     },
     cryo: {
       name: 'Cryo', icon: '❆', tag: 'CRYO', max: 5, interval: .9,
-      blurb: 'Frost stacks slow a target to a crawl, then shatter it.',
-      description: 'Aimed frost volleys (1×1, 1×2, 2×2, 2×3, 3×3 at ranks 1–5) that stack slow on impact and in a burst. Each stack slows less than the last. At speed 10 the target crawls; the shatter waits longer as threat and the volley grow. No direct damage.',
+      blurb: 'Frost stacks slow a target to a crawl, then shatter it. Tracks a close siege leak, then a winding howitzer, then a restoring medic.',
+      description: 'Aimed frost volleys (1×1, 1×2, 2×2, 2×3, 3×3 at ranks 1–5) that stack slow on impact and in a burst. Each stack slows less than the last. At speed 10 the target crawls; the shatter waits longer as threat and the volley grow. No direct damage. Tracks a close siege leak, then a winding howitzer, then a restoring medic.',
       fire(weapon, target) {
         if (firePattern(weapon, target, 'cryo', .9)) shotSound('cryo');
       }
     },
     rad: {
       name: 'Rad', icon: '☣', tag: 'RAD', max: 5, interval: 1,
-      blurb: 'Radiation stacks ramp damage. Aims at the leak risk.',
-      description: 'Aimed rounds add permanent radiation stacks; ranks widen the volley and add bursts. Damage ramps with every stack, and auto-aim targets the enemy about to leak.',
+      blurb: 'Radiation stacks ramp damage. Aims at the leak risk, then a covering medic. Hunts a winding howitzer when that shot lands before the leak.',
+      description: 'Aimed rounds add permanent radiation stacks; ranks widen the volley and add bursts. Damage ramps with every stack, and auto-aim targets the enemy about to leak. If a medic restore covers that burn, aim hunts the medic. A winding howitzer takes the lock when that shot lands before the leak.',
       fire(weapon, target) {
         if (firePattern(weapon, target, 'rad', 1)) shotSound('rad');
       }
@@ -150,8 +155,8 @@
     },
     mines: {
       name: 'Mines', icon: '✸', tag: 'MINES', max: 5, interval: 1,
-      blurb: 'Rear charges roll with you and blast on contact.',
-      description: 'Drops armed charges behind you that roll with your momentum. Enemies that touch a charge take blast damage that grows with threat. Phase rounds reach out, Volatile rounds leave the ground hot.',
+      blurb: 'Rear charges roll with you and blast on contact. Faces the lead, tracking a close siege leak, then a winding howitzer, then a restoring medic.',
+      description: 'Drops armed charges behind you that roll with your momentum. The layer faces the lead, tracking a close siege leak, then a winding howitzer, then a restoring medic. Enemies that touch a charge take blast damage that grows with threat. Phase rounds reach out, Volatile rounds leave the ground hot.',
       fire(weapon) {
         if (weapon.cooldown > 1e-9) return;
         const pilot = state.pilot, rankNow = mineRank();
@@ -171,7 +176,7 @@
   const evolutions = {
     arc: {
       name: 'Arc laser', icon: '⚡', tag: 'ARC', max: 1, interval: .2, from: 'blaster', requires: 'pierce',
-      description: 'Replaces your blaster with a beam that pierces every enemy along the aim line. It tracks siege hulls, grows with threat and fires five times a second before Overdrive.',
+      description: 'Replaces your blaster with a beam that pierces every enemy along the aim line. It tracks a close siege leak, then a winding howitzer, then a restoring medic, grows with threat and fires five times a second before Overdrive.',
       ready: () => evolutionReady('arc', 'blaster', 'pierce'),
       fire(weapon, target) {
         if (weapon.cooldown > 1e-9 || !target) return;
@@ -194,7 +199,7 @@
     },
     singularity: {
       name: 'Singularity', icon: '◉', tag: 'SINGULARITY', max: 1, interval: 1, from: 'gravity', requires: 'blast',
-      description: 'Gravity rounds gain a ' + SINGULARITY_PULL + '× pull force over a ' + SINGULARITY_RANGE + '× wider range, and every ' + SINGULARITY_WELL_EVERY + 'th volley opens a collapse well that drags the pile into a point and implodes it.',
+      description: 'Gravity rounds gain a ' + SINGULARITY_PULL + '× pull force over a ' + SINGULARITY_RANGE + '× wider range, and every ' + SINGULARITY_WELL_EVERY + 'th volley opens a collapse well that drags the pile into a point and implodes it. Tracks a siege hull, then a medic, then a howitzer.',
       ready: () => evolutionReady('singularity', 'gravity', 'blast'),
       fire(weapon, target) {
         // The volley counter lives on the weapon instance, which syncWeapons() recreates on
@@ -212,14 +217,14 @@
       name: 'Absolute zero', icon: '❄', tag: 'ABSOLUTE ZERO', max: 1, interval: .9, from: 'cryo', requires: 'blast',
       description: 'A crawl opens a ' + ZERO_RADIUS + ' px frost field for ' + ZERO_LIFE + 's. The field pulses '
         + ZERO_PULSE_STACKS + ' slow stacks every ' + ZERO_PULSE + 's, then dumps ' + ZERO_BURST_STACKS
-        + ' when it expires. Up to ' + ZERO_CAP + ' fields at once.',
+        + ' when it expires. Up to ' + ZERO_CAP + ' fields at once. Tracks a close siege leak, then a winding howitzer, then a restoring medic.',
       ready: () => evolutionReady('absolute', 'cryo', 'blast'),
       // The volley stays Cryo's. The evolution is the frost field planted when a crawl starts.
       fire(weapon, target) { weapons.cryo.fire(weapon, target); }
     },
     meltdown: {
       name: 'Meltdown', icon: '☢', tag: 'MELTDOWN', max: 1, interval: 1, from: 'rad', requires: 'pierce',
-      description: 'Radiation ticks faster and spreads to nearby enemies when a host dies.',
+      description: 'Radiation ticks faster and spreads to nearby enemies when a host dies. Hunts a covering medic. A winding howitzer takes the lock when that shot lands before the leak.',
       ready: () => evolutionReady('meltdown', 'rad', 'pierce'),
       fire(weapon, target) { weapons.rad.fire(weapon, target); }
     },
@@ -231,7 +236,7 @@
     },
     cluster: {
       name: 'Cluster mines', icon: '✹', tag: 'CLUSTER MINES', max: 1, interval: 1, from: 'mines', requires: 'blast',
-      description: 'Detonating a charge scatters two smaller sub-charges around the blast.',
+      description: 'Detonating a charge scatters two smaller sub-charges around the blast. Faces the lead, tracking a close siege leak, then a winding howitzer, then a restoring medic.',
       ready: () => evolutionReady('cluster', 'mines', 'blast'),
       fire(weapon) { weapons.mines.fire(weapon); }
     }
@@ -256,16 +261,17 @@
   const HISTORY_LIMIT = 8;
   const SPAWN_SALT = 0x9e3779b9, OFFER_SALT = 0x85ebca6b;
   const SECOND_WIND_HEALTH = 10;
+  const DOCTRINE_MAX = 4;
   const doctrines = {
-    reroll: { name: 'Choice reroll', icon: '↻', cost: 50, description: 'Once per run, redraw offers when another upgrade is available.' },
-    scavenger: { name: 'Scavenger', icon: '✧', cost: 80, description: 'Kills grant extra XP. Daily runs leave this in the hangar.' },
-    secondWind: { name: 'Second wind', icon: '✚', cost: 120, description: 'Once per run, a lethal hit leaves 10 integrity.' },
-    spotter: { name: 'Spotter', icon: '⌖', cost: 160, description: 'Leak warnings start earlier. Daily runs leave this in the hangar.' },
-    fieldKit: { name: 'Field kit', icon: '✛', cost: 180, description: 'Emergency repair restores 50 integrity instead of 35. Daily runs leave this in the hangar.' },
-    sealant: { name: 'Sealant', icon: '▤', cost: 220, description: 'Once per run, the first ordinary leak costs half. Siege hulls stay full. Daily runs leave this in the hangar.' }
+    reroll: { name: 'Choice reroll', icon: '↻', cost: 50, description: 'Redraw offers when another upgrade is available. Each rank adds one redraw per run.' },
+    scavenger: { name: 'Scavenger', icon: '✧', cost: 80, description: 'Kills grant extra XP. Each rank adds 5% more. Daily runs leave this in the hangar.' },
+    secondWind: { name: 'Second wind', icon: '✚', cost: 120, description: 'A lethal hit leaves 10 integrity. Each rank holds one more lethal hit.' },
+    spotter: { name: 'Spotter', icon: '⌖', cost: 160, description: 'Leak warnings start earlier. Each rank starts them sooner. Daily runs leave this in the hangar.' },
+    fieldKit: { name: 'Field kit', icon: '✛', cost: 180, description: 'Emergency repair restores 50 integrity, then 8 more per extra rank. Daily runs leave this in the hangar.' },
+    sealant: { name: 'Sealant', icon: '▤', cost: 220, description: 'Ordinary leaks cost half. Each rank covers one more leak. Siege hulls stay full. Daily runs leave this in the hangar.' }
   };
-  const REPAIR_BASE = 35, REPAIR_KIT = 50;
-  const SPOTTER_WARN_SECONDS = 2.4, SPOTTER_WARN_Y = 520;
+  const REPAIR_BASE = 35, REPAIR_KIT = 50, REPAIR_KIT_STEP = 8;
+  const SPOTTER_WARN_SECONDS = 2.4, SPOTTER_WARN_Y = 520, SPOTTER_RANK_SECONDS = .4, SPOTTER_RANK_Y = 20;
   const DOCTRINE_IDS = Object.keys(doctrines);
   let autoFire = true;
   // null follows the OS reduced-motion preference. A toggle writes an explicit override.
@@ -389,18 +395,34 @@
   function loadHangar() {
     const parsed = readJson(HANGAR_KEY, {});
     const saved = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-    const owned = {}, equipped = {};
+    const owned = {}, equipped = {}, ranks = {};
     for (const id of DOCTRINE_IDS) {
       owned[id] = !!(saved.owned && saved.owned[id]);
       equipped[id] = owned[id] && !!(saved.equipped && saved.equipped[id]);
+      // Older saves only stored owned flags. Those doctrines stay at rank 1.
+      const savedRank = saved.ranks && saved.ranks[id];
+      ranks[id] = owned[id] ? clamp(Math.floor(Number(savedRank) || 1), 1, DOCTRINE_MAX) : 0;
     }
-    return { salvage: Math.max(0, Number(saved.salvage) || 0), owned, equipped };
+    return { salvage: Math.max(0, Number(saved.salvage) || 0), owned, equipped, ranks };
   }
   let hangar = loadHangar();
   let lastSalvage = 0;
   function saveHangar() { writeJson(HANGAR_KEY, hangar); }
+  function hangarRank(id) {
+    if (!hangar.owned[id]) return 0;
+    return clamp(Math.floor(Number(hangar.ranks && hangar.ranks[id]) || 1), 1, DOCTRINE_MAX);
+  }
+  function nextRankCost(id) {
+    const data = doctrines[id];
+    const rankNow = hangarRank(id);
+    if (!data || rankNow <= 0 || rankNow >= DOCTRINE_MAX) return 0;
+    return data.cost * (rankNow + 1);
+  }
   function doctrineOn(id) {
-    return !!(state && state.kit && state.kit[id]);
+    return doctrineRank(id) > 0;
+  }
+  function doctrineRank(id) {
+    return state && state.kitRank ? state.kitRank[id] || 0 : 0;
   }
   function snapshotKit(mode) {
     const kit = {};
@@ -408,6 +430,13 @@
     // but they do not change today's UTC sortie.
     for (const id of DOCTRINE_IDS) kit[id] = mode !== 'daily' && hangar.owned[id] && hangar.equipped[id];
     return kit;
+  }
+  function snapshotKitRank(mode) {
+    const ranks = {};
+    for (const id of DOCTRINE_IDS) {
+      ranks[id] = mode !== 'daily' && hangar.owned[id] && hangar.equipped[id] ? hangarRank(id) : 0;
+    }
+    return ranks;
   }
   function salvageFor(entry) {
     return Math.max(8, Math.floor((entry.score || 0) / 10) + (entry.threat || 1) * 6 + (entry.evolved ? 30 : 0));
@@ -468,13 +497,16 @@
   }
   function sealedLeakCost(enemy) {
     const cost = leakCost(enemy);
-    if (!state.sealant || leakIsSiege(enemy)) return cost;
-    state.sealant = false;
+    if (!(state.sealant > 0) || leakIsSiege(enemy)) return cost;
+    state.sealant--;
     return Math.max(1, Math.ceil(cost / 2));
   }
   function killScore(enemy) {
     return Math.round((enemy.xp || 0) * 20 * (1 + BOUNTY_STEP * rank('bounty')));
   }
+  const contactCost = () => Math.max(1, CONTACT_DAMAGE - DAMPER_CUT * rank('dampers'));
+  const shotCost = damage => Math.max(1, (damage || 0) - SCREEN_CUT * rank('screens'));
+  const strikeCost = () => Math.max(1, STRIKE_DAMAGE - BRACE_CUT * rank('braces'));
   function spawnDelay(threat) {
     const early = Math.max(.3, 1.2 - threat * .06);
     if (threat < LATE_THREAT) return early;
@@ -490,10 +522,11 @@
       enemies: [], bullets: [], mines: [], burns: [], wells: [], zeros: [], particles: [], effects: [], spawnClock: .6,
       pendingShards: [], hitStop: 0, shake: 0, seed: null, mode: 'free', day: '', logged: false,
       replayScore: null, losses: { leak: 0, contact: 0, shot: 0, strike: 0 },
-      kit: {}, rerolls: 0, secondWind: false, sealant: false, feed: [], eliteNoted: false,
+      kit: {}, kitRank: {}, rerolls: 0, secondWind: 0, sealant: 0, feed: [], eliteNoted: false,
       packNoted: false, shedNoted: false, shatterNoted: false, zeroNoted: false,
       zeroBurstNoted: false, wellNoted: false, wellImplodeNoted: false,
       mineCapNoted: false, zeroCapNoted: false, wardenMissNoted: false, fieldFullNoted: false,
+      medicNoted: false, medicHealNoted: false, howitzerNoted: false,
       pilot: { x: 240, y: 545, hitTimer: 0, hitWindow: 0, angle: -Math.PI / 2, vx: 0, vy: 0 },
       weapons: [], runTime: 0, threat: 1, choices: [], overdrive: 0, integrityWarned: false };
     paused = false; keys.clear(); pointer = null; manualHold = false; restartArmed = false; restartConfirm = 0;
@@ -505,7 +538,7 @@
     clearTimeout(bannerTimer); $('banner').classList.remove('visible');
     $('auto-fire').checked = autoFire; closeUpgrade();
     overlay('ONE PILOT. SIX WEAPONS.', 'Choose your<br>weapon.',
-      'Your weapon aims and fires automatically. Pick one of six — tap a card or press 1–6, including the numpad. Each card names the passive that weapon pairs with to evolve. It stays locked until you restart. Dodge, earn XP, rank it up, and evolve it. Keep the base alive.',
+      'Your weapon aims and fires automatically. Pick one of six — tap a card or press 1–6, including the numpad. Each card names the passive that weapon pairs with to evolve, and aimed cards name the siege, howitzer, and medic lock. It stays locked until you restart. Dodge, earn XP, rank it up, and evolve it. Keep the base alive.',
       'Start surviving', 'AUTO AIM · LOCKED WEAPON · EVOLUTIONS');
     renderWeaponPicker(); showWeaponPicker();
     message('Pick a weapon. It is locked for this run.');
@@ -672,7 +705,7 @@
     renderSeedPanel();
   }
   function shareLink() {
-    if (typeof location === 'undefined' || !location.origin || location.origin === 'null') return seedToCopy();
+    if (typeof location === 'undefined' || location.protocol === 'file:' || !location.origin || location.origin === 'null') return seedToCopy();
     return location.origin + location.pathname + shareQuery();
   }
   function dailyResetLabel() {
@@ -713,7 +746,25 @@
       const name = siege.role === 'warden' ? 'WARDEN' : 'CARRIER';
       const label = siege.phase ? name + ' P' + siege.phase : name;
       const eta = siegeLeakEta(siege);
-      return eta ? label + ' · ' + eta + 's' : label;
+      const hint = eta ? label + ' · ' + eta + 's' : label;
+      // A farther siege hull can share the field with a closer winding howitzer or restoring medic.
+      // Rad can also take that lock when the shot or restore is the sooner integrity hit.
+      const winding = windingHowitzerTarget();
+      const restoring = restoringMedicTarget();
+      const lock = state.phase === 'combat' ? weaponTarget() : null;
+      if (winding && ((!leakingSoon(siege) && winding.y > siege.y) || lock === winding)) return hint + ' · HOWITZER';
+      if (restoring && ((!leakingSoon(siege) && restoring.y > siege.y) || lock === restoring)) return hint + ' · MEDIC';
+      return hint;
+    }
+    const gun = windingHowitzerTarget();
+    if (gun) {
+      const eta = siegeLeakEta(gun);
+      return eta ? 'HOWITZER · ' + eta + 's' : 'HOWITZER';
+    }
+    const medic = medicAimTarget();
+    if (medic) {
+      const eta = siegeLeakEta(medic);
+      return eta ? 'MEDIC · ' + eta + 's' : 'MEDIC';
     }
     const next = (threat || 1) + 1;
     if (next % 8 === 0) return 'WARDEN NEXT';
@@ -789,12 +840,12 @@
     const live = state.phase === 'combat' || state.phase === 'upgrade' || state.phase === 'lost';
     if (!live || state.mode === 'daily') return '';
     const bits = [];
-    if (state.kit && state.kit.reroll) bits.push(state.rerolls > 0 ? 'REROLL' : 'REROLL USED');
-    if (state.kit && state.kit.scavenger) bits.push('SCAVENGER');
-    if (state.kit && state.kit.secondWind) bits.push(state.secondWind ? 'WIND' : 'WIND USED');
-    if (state.kit && state.kit.spotter) bits.push('SPOTTER');
-    if (state.kit && state.kit.fieldKit) bits.push('KIT');
-    if (state.kit && state.kit.sealant) bits.push(state.sealant ? 'SEAL' : 'SEAL USED');
+    if (state.kit && state.kit.reroll) bits.push(state.rerolls > 0 ? 'REROLL' + (state.rerolls > 1 ? ' ' + state.rerolls : '') : 'REROLL USED');
+    if (state.kit && state.kit.scavenger) bits.push(doctrineRank('scavenger') > 1 ? 'SCAVENGER ' + doctrineRank('scavenger') : 'SCAVENGER');
+    if (state.kit && state.kit.secondWind) bits.push(state.secondWind > 0 ? 'WIND' + (state.secondWind > 1 ? ' ' + state.secondWind : '') : 'WIND USED');
+    if (state.kit && state.kit.spotter) bits.push(doctrineRank('spotter') > 1 ? 'SPOTTER ' + doctrineRank('spotter') : 'SPOTTER');
+    if (state.kit && state.kit.fieldKit) bits.push(doctrineRank('fieldKit') > 1 ? 'KIT ' + doctrineRank('fieldKit') : 'KIT');
+    if (state.kit && state.kit.sealant) bits.push(state.sealant > 0 ? 'SEAL' + (state.sealant > 1 ? ' ' + state.sealant : '') : 'SEAL USED');
     return bits.join(' · ');
   }
   function restoreCopyLabel() {
@@ -952,9 +1003,10 @@
     state.seed = runSeed; state.mode = runMode; state.day = runDay;
     state.logged = false;
     state.kit = snapshotKit(runMode);
-    state.rerolls = state.kit.reroll ? 1 : 0;
-    state.secondWind = !!state.kit.secondWind;
-    state.sealant = !!state.kit.sealant;
+    state.kitRank = snapshotKitRank(runMode);
+    state.rerolls = doctrineRank('reroll');
+    state.secondWind = doctrineRank('secondWind');
+    state.sealant = doctrineRank('sealant');
     lastRun = { seed: runSeed, mode: runMode, weapon: state.weaponId, day: runDay };
     saveLastRun();
     state.phase = 'combat'; state.spawnClock = .6; syncWeapons();
@@ -1053,33 +1105,33 @@
   function shotTotalLabel(id) {
     if (id === 'blaster') {
       const pattern = shotPattern(), bullets = pattern.bursts * pattern.parallel;
-      return bullets + ' bullet' + (bullets === 1 ? '' : 's') + ' per cycle · bursts × parallel bullets · grows with threat';
+      return bullets + ' bullet' + (bullets === 1 ? '' : 's') + ' per cycle · bursts × parallel bullets · grows with threat · tracks a close siege leak, then a winding howitzer, then a restoring medic';
     }
     if (isBulletWeapon(id)) {
       const pattern = shotPattern(id), bullets = pattern.bursts * pattern.parallel;
       const note = {
-        cryo: 'frost rounds · crawl, then shatter',
+        cryo: 'frost rounds · crawl, then shatter · tracks a close siege leak, then a winding howitzer, then a restoring medic',
         absolute: 'frost rounds · a crawl opens a ' + ZERO_RADIUS + ' px field for ' + ZERO_LIFE
-          + 's · ' + ZERO_PULSE_STACKS + ' stacks every ' + ZERO_PULSE + 's, then ' + ZERO_BURST_STACKS + ' on expiry',
-        gravity: 'gravity rounds · charged enemies magnetise and collide · tracks a siege hull',
+          + 's · ' + ZERO_PULSE_STACKS + ' stacks every ' + ZERO_PULSE + 's, then ' + ZERO_BURST_STACKS + ' on expiry · tracks a close siege leak, then a winding howitzer, then a restoring medic',
+        gravity: 'gravity rounds · charged enemies magnetise and collide · tracks a siege hull, then a medic, then a howitzer',
         singularity: 'gravity rounds · ' + SINGULARITY_PULL + '× pull force over ' + SINGULARITY_RANGE
           + '× range · every ' + SINGULARITY_WELL_EVERY + 'th volley opens a ' + SINGULARITY_WELL_RADIUS
-          + ' px well for ' + SINGULARITY_WELL_LIFE + 's, then implodes · tracks a siege hull',
-        rad: 'radiation rounds · stacks scale the burn',
-        meltdown: 'radiation rounds · stacks scale the burn'
+          + ' px well for ' + SINGULARITY_WELL_LIFE + 's, then implodes · tracks a siege hull, then a medic, then a howitzer',
+        rad: 'radiation rounds · stacks scale the burn · hunts a covering medic · hunts a winding howitzer when that shot lands first',
+        meltdown: 'radiation rounds · stacks scale the burn · hunts a covering medic · hunts a winding howitzer when that shot lands first'
       }[id];
       return bullets + ' round' + (bullets === 1 ? '' : 's') + ' per cycle · bursts × parallel; ' + note;
     }
     return ({
-      arc: 'arc laser · pierces every enemy in the aim line, tracks a siege hull, grows with threat',
+      arc: 'arc laser · pierces every enemy in the aim line, tracks a close siege leak, then a winding howitzer, then a restoring medic, grows with threat',
       orbit: 'asteroid belt · ' + orbitRockCount() + ' rock' + (orbitRockCount() === 1 ? '' : 's') + ' in orbit, contact damage that grows with threat, no aiming',
       twin: 'planetary ring · ' + orbitRockCount() + ' rocks, faster spin, harder contact that grows with threat',
       mines: 'mine layer · ' + (mineRank() >= 4 ? '2 charges' : '1 charge') + ' per drop · live '
         + ((state.mines || []).length) + '/' + mineCap()
-        + ' · charges roll with your momentum · blast grows with threat'
+        + ' · charges roll with your momentum · blast grows with threat · faces the lead, tracking a close siege leak, then a winding howitzer, then a restoring medic'
         + (rank('pierce') > 0 ? ' · phase fuse' : rank('blast') > 0 ? ' · volatile burn' : ''),
       cluster: 'cluster mines · live ' + ((state.mines || []).length) + '/' + mineCap()
-        + ' · detonations scatter sub-charges that inherit the blast · blast grows with threat'
+        + ' · detonations scatter sub-charges that inherit the blast · blast grows with threat · faces the lead, tracking a close siege leak, then a winding howitzer, then a restoring medic'
     })[id] || '';
   }
   function renderLoadout() {
@@ -1149,7 +1201,7 @@
   }
 
   function gainXP(amount) {
-    const bonus = doctrineOn('scavenger') ? Math.ceil(amount * .1) : 0;
+    const bonus = doctrineRank('scavenger') ? Math.ceil(amount * (.05 * (doctrineRank('scavenger') + 1))) : 0;
     state.xp += amount + bonus;
   }
   function shuffle(list) {
@@ -1255,6 +1307,9 @@
     if (id === 'thrusters') return 'Next rank moves the defender at ' + Math.round(BASE_MOVE_SPEED * (1 + THRUSTER_STEP * next)) + ' px/s.';
     if (id === 'bulkheads') return 'Next rank cuts ordinary leaks by ' + (BULKHEAD_CUT * next) + ', never below 1. Siege hulls stay full.';
     if (id === 'bounty') return 'Next rank pays ' + Math.round((1 + BOUNTY_STEP * next) * 100) + '% kill score.';
+    if (id === 'dampers') return 'Next rank cuts contact hits by ' + (DAMPER_CUT * next) + ', never below 1.';
+    if (id === 'screens') return 'Next rank cuts hostile shots by ' + (SCREEN_CUT * next) + ', never below 1.';
+    if (id === 'braces') return 'Next rank cuts warden strikes by ' + (BRACE_CUT * next) + ', never below 1.';
     return '';
   }
   function currentPassiveHint(id) {
@@ -1278,6 +1333,9 @@
     if (id === 'thrusters') return 'Defender speed ' + Math.round(moveSpeed()) + ' px/s.';
     if (id === 'bulkheads') return 'Ordinary leaks cost ' + (BULKHEAD_CUT * owned) + ' less, never below 1. Siege hulls stay full.';
     if (id === 'bounty') return 'Kill score ×' + (1 + BOUNTY_STEP * owned).toFixed(1) + '.';
+    if (id === 'dampers') return 'Contact hits cost ' + contactCost() + ' integrity.';
+    if (id === 'screens') return 'Hostile shots cost ' + (SCREEN_CUT * owned) + ' less, never below 1.';
+    if (id === 'braces') return 'Warden strikes cost ' + strikeCost() + ' integrity.';
     return '';
   }
   function renderUpgradeChoices() {
@@ -1411,10 +1469,17 @@
     const roll = spawnRng();
     // New specialists only enter after the opening threats, so the first four threat
     // steps keep the original drone / runner / tank mix for the same roll.
+    // Medics join after elites and take a slice of the leftover drones, so splitters
+    // and lancers keep the share they already had.
     if (threat >= 6 && roll < .07) return 'splitter';
     if (threat >= 5 && roll < .16) return 'lancer';
     if (threat >= 3 && roll < Math.min(.22, .08 + (threat - 3) * .02)) return 'tank';
-    if (threat >= 2 && roll < Math.min(.55, .32 + (threat - 2) * .04)) return 'runner';
+    const runnerCut = Math.min(.55, .32 + (threat - 2) * .04);
+    if (threat >= 2 && roll < runnerCut) return 'runner';
+    if (threat >= MEDIC_THREAT && roll < runnerCut + .06) return 'medic';
+    // Howitzers join after the authored 300s window and take a leftover drone slice,
+    // so earlier specialists keep the share they already had.
+    if (threat >= HOWITZER_THREAT && roll < runnerCut + .11) return 'howitzer';
     return 'drone';
   }
   function aliveCount() {
@@ -1451,6 +1516,8 @@
       tank: { hp: 170 * scale, speed: 22 + state.threat * 1.1, radius: 19, xp: 12, damage: 14, color: '#b59dff' },
       lancer: { hp: 52 * scale, speed: 28 + state.threat * 1.6, radius: 12, xp: 8, damage: 9, color: '#f0e27a' },
       splitter: { hp: 78 * scale, speed: 26 + state.threat * 1.4, radius: 16, xp: 10, damage: 10, color: '#ff9ad5' },
+      medic: { hp: 64 * scale, speed: 24 + state.threat * 1.2, radius: 14, xp: 11, damage: 8, color: '#7ee0c8' },
+      howitzer: { hp: 88 * scale, speed: 20 + state.threat * 1.0, radius: 15, xp: 13, damage: 11, color: '#9ad0ff' },
       shard: { hp: 16 * scale, speed: 64 + state.threat * 2.8, radius: 7, xp: 2, damage: 3, color: '#ffc0e0' },
       boss: { hp: 3200 * scale, speed: 16, radius: 40, xp: 80, damage: 100, color: '#ff687e' },
       warden: { hp: 2800 * scale, speed: 12, radius: 38, xp: 90, damage: 100, color: '#ff8f5a' }
@@ -1485,7 +1552,65 @@
       state.eliteNoted = true;
       message('An elite drone entered the lane.');
     }
+    if (enemy.type === 'medic' && state.phase === 'combat') {
+      noteOnce('medicNoted', 'A medic entered the lane.');
+    }
+    if (enemy.type === 'howitzer' && state.phase === 'combat') {
+      noteOnce('howitzerNoted', 'A howitzer entered the lane.');
+    }
     return enemy;
+  }
+  const medicHeal = () => MEDIC_HEAL * hullScale();
+  const medicIgnores = enemy => leakIsSiege(enemy) || !!(enemy && enemy.type === 'howitzer');
+  function medicHealers(enemy) {
+    // Siege hulls and howitzers stay on their own clock. A restore would undo a focused finish
+    // or keep a gun firing at the defender.
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0 && enemy.hp < enemy.maxHp) || medicIgnores(enemy)) return [];
+    return (state.enemies || []).filter(medic => medic !== enemy && medic.hp > 0 && medic.type === 'medic' && medic.y >= 0
+      && distance(medic, enemy) <= MEDIC_HEAL_RANGE + enemy.radius);
+  }
+  function medicCatchNow(enemy) {
+    return medicHealers(enemy).length > 0;
+  }
+  // A restore lands on the heal interval, so radiation reads that pace as a heal rate.
+  function medicHealRate(enemy) {
+    return medicHealers(enemy).length * medicHeal() / MEDIC_HEAL_INTERVAL;
+  }
+  function medicCanRestore(medic) {
+    if (!(medic && medic.hp > 0 && medic.type === 'medic' && medic.y >= 0)) return false;
+    return state.enemies.some(other => other !== medic && other.hp > 0 && other.y >= 0 && other.hp < other.maxHp
+      && !medicIgnores(other) && distance(medic, other) <= MEDIC_HEAL_RANGE + other.radius);
+  }
+  function updateMedic(enemy, dt) {
+    if (enemy.y <= 0) { enemy.telegraph = 0; return; }
+    enemy.attackClock -= dt;
+    const winding = enemy.attackClock > 0 && enemy.attackClock <= MEDIC_WINDUP && medicCanRestore(enemy);
+    enemy.telegraph = winding ? enemy.attackClock : 0;
+    if (enemy.attackClock > 0) return;
+    enemy.telegraph = 0;
+    enemy.attackClock = MEDIC_HEAL_INTERVAL;
+    const heal = medicHeal();
+    let restored = false;
+    for (const other of state.enemies) {
+      if (other === enemy || other.hp <= 0 || other.y < 0 || other.hp >= other.maxHp || medicIgnores(other)) continue;
+      if (distance(enemy, other) > MEDIC_HEAL_RANGE + other.radius) continue;
+      other.hp = Math.min(other.maxHp, other.hp + heal);
+      restored = true;
+    }
+    if (!restored) return;
+    state.effects.push({ x: enemy.x, y: enemy.y, radius: MEDIC_HEAL_RANGE, life: .4, medic: true });
+    sfx('heal', 440, .09, 'sine', .016);
+    noteOnce('medicHealNoted', 'A medic restored nearby hulls.');
+  }
+  function updateHowitzer(enemy, pilot, dt) {
+    if (enemy.y <= 0) { enemy.telegraph = 0; return; }
+    enemy.attackClock -= dt;
+    enemy.telegraph = enemy.attackClock > 0 && enemy.attackClock <= HOWITZER_WINDUP ? enemy.attackClock : 0;
+    if (enemy.attackClock > 0) return;
+    const angle = Math.atan2(pilot.y - enemy.y, pilot.x - enemy.x);
+    fireHostile(enemy.x, enemy.y + HOWITZER_MUZZLE, angle, HOWITZER_SHOT_SPEED, HOWITZER_SHOT_DAMAGE);
+    enemy.attackClock = HOWITZER_INTERVAL;
+    enemy.telegraph = 0;
   }
   function flushShards() {
     const shards = state.pendingShards || [];
@@ -1500,6 +1625,8 @@
     if (enemy.type === 'tank') return { rate: .8, amp: 16 };
     if (enemy.type === 'lancer') return { rate: 1.1, amp: 8 };
     if (enemy.type === 'splitter') return { rate: 1.3, amp: 22 };
+    if (enemy.type === 'medic') return { rate: .9, amp: 14 };
+    if (enemy.type === 'howitzer') return { rate: .7, amp: 10 };
     if (enemy.type === 'shard') return { rate: 3.2, amp: 12 };
     return { rate: .8, amp: 16 };
   }
@@ -1529,7 +1656,7 @@
         enemy.telegraph = Math.max(0, enemy.strike.life);
         if (enemy.strike.life <= 0) {
           if (distance(pilot, enemy.strike) < WARDEN_STRIKE_RADIUS + PILOT_HIT_RADIUS && pilot.hitTimer <= 0) {
-            pilot.hitTimer = .7; pilot.hitWindow = .7; damageBase(8, 'strike'); burst(enemy.strike.x, enemy.strike.y, '#ffd36a', 16);
+            pilot.hitTimer = .7; pilot.hitWindow = .7; damageBase(strikeCost(), 'strike'); burst(enemy.strike.x, enemy.strike.y, '#ffd36a', 16);
           } else {
             burst(enemy.strike.x, enemy.strike.y, '#ff8f5a', 10);
             noteOnce('wardenMissNoted', 'The warden strike missed.');
@@ -1560,9 +1687,18 @@
     enemy.attackClock = phase === 1 ? 2.3 : phase === 2 ? 1.7 : 1.35;
   }
   const BASE_LINE = 623, LEAK_WARN_Y = 560, LEAK_WARN_SECONDS = 1.6, SHARD_SHED_LIFE = .55;
-  function repairAmount() { return doctrineOn('fieldKit') ? REPAIR_KIT : REPAIR_BASE; }
-  function leakWarnY() { return doctrineOn('spotter') ? SPOTTER_WARN_Y : LEAK_WARN_Y; }
-  function leakWarnSeconds() { return doctrineOn('spotter') ? SPOTTER_WARN_SECONDS : LEAK_WARN_SECONDS; }
+  function repairAmount() {
+    const kitRank = doctrineRank('fieldKit');
+    return kitRank ? REPAIR_KIT + REPAIR_KIT_STEP * (kitRank - 1) : REPAIR_BASE;
+  }
+  function leakWarnY() {
+    const spotterRank = doctrineRank('spotter');
+    return spotterRank ? SPOTTER_WARN_Y - SPOTTER_RANK_Y * (spotterRank - 1) : LEAK_WARN_Y;
+  }
+  function leakWarnSeconds() {
+    const spotterRank = doctrineRank('spotter');
+    return spotterRank ? SPOTTER_WARN_SECONDS + SPOTTER_RANK_SECONDS * (spotterRank - 1) : LEAK_WARN_SECONDS;
+  }
   function aimTarget() {
     return state.enemies.reduce((nearest, enemy) => enemy.hp > 0 && enemy.y >= 0 && enemy.y < BASE_LINE &&
       (!nearest || distance(state.pilot, enemy) < distance(state.pilot, nearest)) ? enemy : nearest, null);
@@ -1592,7 +1728,7 @@
         if (!(well.life > 0)) continue;
         const dx = well.x - enemy.x, dy = well.y - enemy.y, span = Math.hypot(dx, dy);
         if (span > range || span < 1e-6) continue;
-        const step = force * Math.sqrt(1 - span / range);
+        const step = force * Math.sqrt(1 - span / range) * wellGrip(enemy);
         const drop = dy / span * step * .55;
         haul += leakIsSiege(enemy) ? Math.min(0, drop) : drop;
       }
@@ -1765,11 +1901,18 @@
   // while its neighbours walk through unopposed.
   function radRisk(enemy) {
     const reach = leakSeconds(enemy);
-    const dps = radDps(enemy);
+    // A nearby medic can still restore this hull. Radiation only finishes it on the
+    // remaining burn after that heal, so aim and the finish ring stay honest.
+    const dps = Math.max(0, radDps(enemy) - medicHealRate(enemy));
     // Capped rather than Infinity so risk stays comparable and tie-breaks work. Any enemy
     // with no radiation on it is maximally urgent: it will never die on its own.
     const die = dps > 0 ? Math.min(enemy.hp / dps, RISK_CAP) : RISK_CAP;
     return { risk: die - reach, reach, die };
+  }
+  function medicRestoring(enemy) {
+    const healers = medicHealers(enemy);
+    if (!healers.length) return null;
+    return healers.reduce((best, medic) => !best || medic.y > best.y ? medic : best, null);
   }
   function radAimTarget() {
     let best = null, bestPick = null;
@@ -1784,6 +1927,21 @@
         best = enemy; bestPick = pick;
       }
     }
+    // Seeded stacks that a medic still covers cannot finish the leak. Hunt that healer
+    // until the burn outpaces the restore.
+    const leak = best;
+    if (best && radStacks(best) > 0 && radDps(best) <= medicHealRate(best)) {
+      const healer = medicRestoring(best);
+      if (healer) best = healer;
+    }
+    // A winding howitzer shot can land before that leak. Hunt the gun while the shot
+    // is the sooner integrity hit, then return to the leak risk.
+    const gun = windingHowitzerTarget();
+    if (gun && gun !== leak) {
+      const shotIn = gun.telegraph > 0 ? gun.telegraph : gun.attackClock;
+      const leakIn = leak ? leakSeconds(leak) : Infinity;
+      if (shotIn + 1e-6 < leakIn) return gun;
+    }
     return best;
   }
   // A siege hull is the leak that ends a run. Prefer the one closest to the outpost so
@@ -1796,13 +1954,69 @@
     }
     return best;
   }
-  // Aim is weapon-aware: Rad wants whoever is about to leak through; every other aimed
-  // weapon locks a siege hull when one is visible, because that leak ends the run.
+  // A medic sits behind the pack and restores wounded hulls. Prefer the one closest
+  // to the outpost so aimed weapons keep working that healer after trash steps nearer.
+  function medicAimTarget() {
+    let best = null;
+    for (const enemy of state.enemies) {
+      if (enemy.hp <= 0 || enemy.type !== 'medic' || enemy.y < 0 || enemy.y >= BASE_LINE) continue;
+      if (!best || enemy.y > best.y) best = enemy;
+    }
+    return best;
+  }
+  function restoringMedicTarget() {
+    const medic = medicAimTarget();
+    return medic && medicCanRestore(medic) ? medic : null;
+  }
+  function howitzerAimTarget() {
+    let best = null;
+    for (const enemy of state.enemies) {
+      if (enemy.hp <= 0 || enemy.type !== 'howitzer' || enemy.y < 0 || enemy.y >= BASE_LINE) continue;
+      if (!best || enemy.y > best.y) best = enemy;
+    }
+    return best;
+  }
+  function howitzerWinding(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.type === 'howitzer' && enemy.y >= 0 && enemy.y < BASE_LINE
+      && (enemy.telegraph > 0 || (enemy.attackClock > 0 && enemy.attackClock <= HOWITZER_WINDUP)));
+  }
+  function windingHowitzerTarget() {
+    let best = null;
+    for (const enemy of state.enemies) {
+      if (!howitzerWinding(enemy)) continue;
+      if (!best || enemy.y > best.y) best = enemy;
+    }
+    return best;
+  }
+  // Aim is weapon-aware: Rad wants whoever is about to leak through. Gravity keeps the
+  // siege lock for the whole fight, because crush needs that hull charged. Other aimed
+  // weapons lock a siege hull once that leak is close, or once that hull is nearer the
+  // outpost than a winding howitzer or restoring medic. While the siege hull is still
+  // farther away, a closer winding howitzer comes first so the coming shot can be
+  // stopped, then a closer restoring medic so the pack cannot keep standing. A live
+  // siege hull otherwise outranks a medic, a medic outranks an idle howitzer, and a
+  // howitzer outranks trash.
   // Area weapons ignore aim. The reticle follows the same choice.
+  function closerToOutpost(siege, other) {
+    return !!(siege && other && other.y > siege.y);
+  }
   function weaponTarget() {
     const id = state.phase === 'ready' ? null : activeWeaponId();
     if (id === 'rad' || id === 'meltdown') return radAimTarget();
-    if (id && weaponAims(id)) return siegeAimTarget() || aimTarget();
+    if (id && weaponAims(id)) {
+      const siege = siegeAimTarget();
+      const gravityLock = id === 'gravity' || id === 'singularity';
+      if (siege && (gravityLock || leakingSoon(siege))) return siege;
+      if (gravityLock) return siege || medicAimTarget() || howitzerAimTarget() || aimTarget();
+      const winding = windingHowitzerTarget();
+      const restoring = restoringMedicTarget();
+      if (siege) {
+        if (closerToOutpost(siege, winding)) return winding;
+        if (closerToOutpost(siege, restoring)) return restoring;
+        return siege;
+      }
+      return winding || restoring || medicAimTarget() || howitzerAimTarget() || aimTarget();
+    }
     return aimTarget();
   }
   // Area weapons ignore aim; the reticle and facing only move for aimed weapons.
@@ -2111,6 +2325,10 @@
   const gravityPullRange = () => GRAVITY_RANGE * (rank('singularity') > 0 ? SINGULARITY_RANGE : 1);
   const wellPullForce = () => gravityPullForce() * SINGULARITY_WELL_PULL;
   const wellPullRange = () => SINGULARITY_WELL_RADIUS * SINGULARITY_WELL_RANGE;
+  // A well pulls with tank mass, matching the magnet rule: trash and tanks still gather
+  // at full well speed, while a heavier carrier or warden moves slower.
+  const WELL_PULL_RADIUS = 19;
+  const wellGrip = enemy => Math.min(1, (WELL_PULL_RADIUS * WELL_PULL_RADIUS) / Math.max(1, (enemy && enemy.radius || WELL_PULL_RADIUS) ** 2));
   // A well is a timed world entity, not an effect: effects decay in a draw-only loop and
   // cannot affect the simulation. It is opened by the Singularity fire path and lives in
   // state.wells so a restart clears it with the rest of the run.
@@ -2143,7 +2361,7 @@
           // Saturate the core so a swallowed body is already a magnet when the implosion lands.
           if (span <= SINGULARITY_WELL_CORE) { enemy.charge = GRAVITY_MAX; enemy.chargeTimer = GRAVITY_LIFE; }
           if (span < 1e-6) continue;
-          const step = force * Math.sqrt(1 - span / range) * dt;
+          const step = force * Math.sqrt(1 - span / range) * dt * wellGrip(enemy);
           enemy.originX = clamp(enemy.originX + dx / span * step, enemy.radius, W - enemy.radius);
           // A well still gathers trash. A siege hull keeps its lane when the well sits
           // below it, so a collapse cannot haul a carrier toward the outpost.
@@ -2505,7 +2723,7 @@
         if (span > range) continue;
         if (span <= SINGULARITY_WELL_CORE) { other.charge = GRAVITY_MAX; other.timer = GRAVITY_LIFE; }
         if (span < 1e-6) continue;
-        const haul = force * Math.sqrt(1 - span / range) * dt;
+        const haul = force * Math.sqrt(1 - span / range) * dt * wellGrip(other);
         other.originX = clamp(other.originX + dx / span * haul, other.radius, W - other.radius);
         const drop = dy / span * haul * .55;
         const heldDrop = leakIsSiege(other.enemy) ? Math.min(0, drop) : drop;
@@ -3125,8 +3343,8 @@
     burst(240, 636, '#ff687e', 15); sfx('hit', 70, .16, 'sawtooth', .04); updateUI();
     noteIntegrity();
     if (hitNote) message(hitNote + (state.health > 0 && state.health <= 30 ? ' Base integrity is low.' : ''));
-    if (state.health <= 0 && state.secondWind) {
-      state.secondWind = false;
+    if (state.health <= 0 && state.secondWind > 0) {
+      state.secondWind--;
       state.health = SECOND_WIND_HEALTH;
       announce('SECOND WIND');
       message('Second wind held the outpost at ' + SECOND_WIND_HEALTH + ' integrity.');
@@ -3251,20 +3469,38 @@
       const icon = document.createElement('span'); icon.className = 'loadout-icon'; icon.textContent = data.icon;
       const copy = document.createElement('div'); copy.className = 'hangar-copy';
       const name = document.createElement('strong'); name.textContent = data.name;
-      const detail = document.createElement('span'); detail.textContent = data.description;
+      const detail = document.createElement('span');
+      detail.textContent = hangar.owned[id]
+        ? data.description + ' Rank ' + hangarRank(id) + ' / ' + DOCTRINE_MAX + '.'
+        : data.description;
       copy.append(name, detail);
+      const actions = document.createElement('div'); actions.className = 'hangar-actions';
       const action = document.createElement('button');
       action.type = 'button'; action.className = 'quiet';
       if (!hangar.owned[id]) {
         action.textContent = data.cost + ' SALVAGE';
+        action.setAttribute('aria-label', 'Buy ' + data.name + ' for ' + data.cost + ' salvage');
         action.disabled = hangar.salvage < data.cost;
         action.addEventListener('click', () => buyDoctrine(id));
+        actions.append(action);
       } else {
         action.textContent = hangar.equipped[id] ? (dailyHangarOff() ? 'Daily off' : 'Equipped') : 'Equip';
         action.setAttribute('aria-pressed', String(!!hangar.equipped[id]));
+        action.setAttribute('aria-label', (hangar.equipped[id] ? 'Unequip ' : 'Equip ') + data.name);
         action.addEventListener('click', () => toggleDoctrine(id));
+        actions.append(action);
+        const rankCost = nextRankCost(id);
+        if (rankCost) {
+          const raise = document.createElement('button');
+          raise.type = 'button'; raise.className = 'quiet';
+          raise.textContent = 'Rank ' + (hangarRank(id) + 1) + ' · ' + rankCost;
+          raise.setAttribute('aria-label', 'Rank ' + data.name + ' to ' + (hangarRank(id) + 1) + ' for ' + rankCost + ' salvage');
+          raise.disabled = hangar.salvage < rankCost;
+          raise.addEventListener('click', () => rankDoctrine(id));
+          actions.append(raise);
+        }
       }
-      row.append(icon, copy, action); panel.append(row);
+      row.append(icon, copy, actions); panel.append(row);
     }
   }
   function buyDoctrine(id) {
@@ -3273,9 +3509,21 @@
     hangar.salvage -= data.cost;
     hangar.owned[id] = true;
     hangar.equipped[id] = true;
+    hangar.ranks[id] = 1;
     saveHangar(); renderHangar();
     const live = state.phase === 'combat' || state.phase === 'upgrade';
     uiNote(data.name + (live ? ' unlocked. It applies on the next sortie.' : ' unlocked and equipped.'));
+    return true;
+  }
+  function rankDoctrine(id) {
+    const data = doctrines[id];
+    const cost = nextRankCost(id);
+    if (!data || !cost || hangar.salvage < cost) return false;
+    hangar.salvage -= cost;
+    hangar.ranks[id] = hangarRank(id) + 1;
+    saveHangar(); renderHangar();
+    const live = state.phase === 'combat' || state.phase === 'upgrade';
+    uiNote(data.name + ' rank ' + hangarRank(id) + (live ? '. It applies on the next sortie.' : '.'));
     return true;
   }
   function toggleDoctrine(id) {
@@ -3479,8 +3727,10 @@
         updateBoss(enemy, pilot, dt);
         if (state.phase !== 'combat') return;
       }
+      if (enemy.type === 'medic') updateMedic(enemy, dt);
+      if (enemy.type === 'howitzer') updateHowitzer(enemy, pilot, dt);
       if (distance(enemy, pilot) < enemy.radius + PILOT_CONTACT_RADIUS && pilot.hitTimer <= 0) {
-        pilot.hitTimer = 1; pilot.hitWindow = 1; damageBase(3, 'contact', enemy);
+        pilot.hitTimer = 1; pilot.hitWindow = 1; damageBase(contactCost(), 'contact', enemy);
         if (state.phase !== 'combat') return;
         hit(enemy, 30); burst(pilot.x, pilot.y, '#65e5dd', 12);
       }
@@ -3493,7 +3743,7 @@
       bullet.x += bullet.vx * dt; bullet.y += bullet.vy * dt; bullet.life -= dt;
       if (bullet.enemy) {
         if (distance(bullet, pilot) < bullet.radius + PILOT_HIT_RADIUS && pilot.hitTimer <= 0) {
-          pilot.hitTimer = .6; pilot.hitWindow = .6; bullet.life = 0; damageBase(bullet.damage, 'shot'); burst(pilot.x, pilot.y, '#ff687e');
+          pilot.hitTimer = .6; pilot.hitWindow = .6; bullet.life = 0; damageBase(shotCost(bullet.damage), 'shot'); burst(pilot.x, pilot.y, '#ff687e');
           if (state.phase !== 'combat') return;
         }
         continue;
@@ -3609,6 +3859,17 @@
         ctx.moveTo(10, 4); ctx.lineTo(4, 12);
         ctx.stroke();
       }
+    } else if (enemy.type === 'medic') {
+      ctx.beginPath(); ctx.arc(0, 0, enemy.radius, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#e8fff8'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(0, -8); ctx.lineTo(0, 8); ctx.moveTo(-8, 0); ctx.lineTo(8, 0); ctx.stroke();
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]);
+      ctx.beginPath(); ctx.arc(0, 0, MEDIC_HEAL_RANGE, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (enemy.type === 'howitzer') {
+      ctx.beginPath(); ctx.moveTo(-16, -8); ctx.lineTo(16, -8); ctx.lineTo(12, 10); ctx.lineTo(-12, 10); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#1a2438'; ctx.fillRect(-4, 6, 8, 14);
+      ctx.strokeStyle = '#e8f6ff'; ctx.lineWidth = 1.5; ctx.strokeRect(-10, -12, 20, 6);
     } else if (enemy.type === 'splitter') {
       ctx.beginPath(); ctx.arc(-5, 0, 11, 0, Math.PI * 2); ctx.fill();
       ctx.beginPath(); ctx.arc(6, 1, 9, 0, Math.PI * 2); ctx.fill();
@@ -3663,8 +3924,8 @@
       ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 9, 0, Math.PI * 2); ctx.stroke();
       ctx.setLineDash([]);
       ctx.beginPath(); ctx.moveTo(-6, enemy.radius + 12); ctx.lineTo(0, enemy.radius + 18); ctx.lineTo(6, enemy.radius + 12); ctx.stroke();
-      // A tank or lancer wind-up also marks the time left before the breach or dive starts.
-      const windup = enemy.breach === 'windup' ? TANK_WINDUP : enemy.diving === 'windup' ? LANCER_WINDUP : 0;
+      // A tank, lancer, medic, or howitzer wind-up also marks the time left before the breach, dive, restore, or shot starts.
+      const windup = enemy.breach === 'windup' ? TANK_WINDUP : enemy.diving === 'windup' ? LANCER_WINDUP : enemy.type === 'medic' ? MEDIC_WINDUP : enemy.type === 'howitzer' ? HOWITZER_WINDUP : 0;
       if (windup) {
         const left = Math.max(0, Math.min(1, enemy.telegraph / windup));
         ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 10 + 14 * left, 0, Math.PI * 2); ctx.stroke();
@@ -3947,6 +4208,14 @@
         ctx.beginPath(); ctx.arc(enemy.strike.x, enemy.strike.y, reach * pulse, 0, Math.PI * 2); ctx.fill();
         ctx.globalAlpha = 1;
       }
+      if (enemy.type === 'howitzer' && enemy.telegraph > 0 && enemy.y > 0) {
+        const angle = Math.atan2(state.pilot.y - enemy.y, state.pilot.x - enemy.x);
+        const muzzleY = enemy.y + HOWITZER_MUZZLE;
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 5]);
+        ctx.beginPath(); ctx.moveTo(enemy.x, muzzleY);
+        ctx.lineTo(enemy.x + Math.cos(angle) * 220, muzzleY + Math.sin(angle) * 220); ctx.stroke();
+        ctx.setLineDash([]);
+      }
       if (enemy.type === 'boss' && enemy.telegraph > 0 && enemy.role !== 'warden' && enemy.y > 0) {
         const angle = Math.atan2(state.pilot.y - enemy.y, state.pilot.x - enemy.x);
         // Shots leave from below the hull. Every lane starts at that muzzle.
@@ -3987,6 +4256,12 @@
         // A hull inside a frost field, or one the next crawl will open, keeps a ring.
         ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([2, 5]);
         ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 11, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (medicCatchNow(enemy)) {
+        // A wounded hull a medic can restore keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 50, 0, Math.PI * 2); ctx.stroke();
         ctx.setLineDash([]);
       }
       if (ventCatchNow(enemy)) {
@@ -4283,7 +4558,7 @@
       }
       ctx.globalAlpha = Math.min(1, effect.life * 2);
       if (effect.xp) { ctx.fillStyle = '#ffcb78'; ctx.font = 'bold 11px system-ui'; ctx.fillText('+' + effect.xp + ' XP', effect.x, effect.y - (1 - effect.life / .8) * 28); }
-      else { ctx.strokeStyle = effect.cluster ? '#ff9a4d' : effect.mine ? '#ffcb78' : effect.cryo ? '#a6d4ff' : effect.belt ? '#b59dff' : effect.well ? '#c3a9ff' : effect.meltdown ? '#a9e08a' : '#65e5dd'; ctx.lineWidth = 2; if (effect.meltdown) ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.arc(effect.x, effect.y, effect.radius * (1 - effect.life / .4), 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]); }
+      else { ctx.strokeStyle = effect.cluster ? '#ff9a4d' : effect.mine ? '#ffcb78' : effect.cryo ? '#a6d4ff' : effect.belt ? '#b59dff' : effect.well ? '#c3a9ff' : effect.meltdown ? '#a9e08a' : effect.medic ? '#7ee0c8' : '#65e5dd'; ctx.lineWidth = 2; if (effect.meltdown || effect.medic) ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.arc(effect.x, effect.y, effect.radius * (1 - effect.life / .4), 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]); }
     }
     ctx.globalAlpha = 1; ctx.lineWidth = 1;
     roundedRect(32, 622, 416, 46, 6, '#132c39');
@@ -4323,7 +4598,7 @@
   // Muting ramps the master to zero instead of tearing the graph down, so toggling during
   // a run never re-creates an oscillator graph.
   const audio = { ctx: null, master: null, noise: null };
-  const sfxClock = { shot: -1e9, kill: -1e9, hit: -1e9, ui: -1e9, shatter: -1e9, mine: -1e9, blast: -1e9, zero: -1e9 };
+  const sfxClock = { shot: -1e9, kill: -1e9, hit: -1e9, ui: -1e9, shatter: -1e9, mine: -1e9, blast: -1e9, zero: -1e9, heal: -1e9 };
   // Effects stay silent until a gesture creates the context; the sandbox has no AudioContext,
   // so every entry point below is a no-op there.
   function ensureAudio() {
