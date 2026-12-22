@@ -7,7 +7,16 @@
   // and the extra pressure comes from packs and specialists instead of a spawn-rate cliff.
   const LATE_THREAT = 12, LATE_SPAWN_FLOOR = .42, PACK_CHANCE = .35, PACK_ROOM = 18;
   const HIT_STOP_KILL = .035, HIT_STOP_BOSS = .09, SHAKE_HIT = 7, SHAKE_KILL = 2.4, SHAKE_BOSS = 10;
-  const LANCER_DIVE_Y = 260, TANK_BREACH_Y = 540, WARDEN_STRIKE_RADIUS = 46;
+  const LANCER_DIVE_Y = 260, TANK_BREACH_Y = 540, WARDEN_STRIKE_RADIUS = 46, WARDEN_WINDUP = .7;
+  const LANCER_WINDUP = .42, TANK_WINDUP = .5;
+  const CARRIER_WINDUP = .45, CARRIER_LATE_WINDUP = .7;
+  // Shots and strikes clip the defender at this reach. The strike ring uses the same number
+  // so the mark covers every position that would take the hit.
+  const PILOT_HIT_RADIUS = 13;
+  // Contact clips the defender at a slightly wider body than shots and strikes.
+  const PILOT_CONTACT_RADIUS = 15;
+  // Rounds leave the barrel, not the defender's centre. Flight time uses that muzzle.
+  const MUZZLE_REACH = 18;
   const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
   const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   // Singularity's evolution bonuses, shared by the mechanics and the UI copy so the numbers
@@ -51,7 +60,7 @@
   const upgrades = {
     pierce: { name: 'Phase rounds', icon: '➶', max: 3, description: 'Each projectile passes through one more enemy and asteroid-belt rocks grind faster. Exclusive with Volatile rounds.' },
     blast: { name: 'Volatile rounds', icon: '◈', max: 3, description: 'Projectiles explode on impact and asteroid-belt rocks detonate on contact. Each rank increases the blast radius. Exclusive with Phase rounds.' },
-    repair: { name: 'Emergency repair', icon: '+', max: Infinity, description: 'Restore 35 base integrity immediately, up to 100.' }
+    repair: { name: 'Emergency repair', icon: '+', max: Infinity, description: 'Restore base integrity immediately, up to 100.' }
   };
   const oppositeRounds = { pierce: 'blast', blast: 'pierce' };
   const OVERDRIVE_SECONDS = 12, OVERDRIVE_RATE = 1.5;
@@ -60,6 +69,16 @@
     refit: { name: 'Refit rounds', icon: '⇄' },
     overdrive: { name: 'Overdrive', icon: '»' }
   };
+  // After the locked weapon evolves, these fill any empty level-up slot. They never
+  // replace the weapon track, rounds, repair, or Overdrive, so the authored early
+  // pool stays the same and a late sheet still has a real choice.
+  const BASE_MOVE_SPEED = 270, THRUSTER_STEP = .12, BULKHEAD_CUT = 1, BOUNTY_STEP = .1;
+  const fieldSystems = {
+    thrusters: { name: 'Thrusters', icon: '⇈', max: 3, description: 'The defender moves faster. Mines inherit the extra momentum.' },
+    bulkheads: { name: 'Bulkheads', icon: '▣', max: 3, description: 'Ordinary leaks cost less integrity. A siege hull still hits for its full damage.' },
+    bounty: { name: 'Bounty', icon: '✪', max: 3, description: 'Each kill pays more score. Replay targets count the boosted total.' }
+  };
+  const FIELD_SYSTEM_IDS = Object.keys(fieldSystems);
   // `interval` is seconds between activations; `fire` mutates the world. Rank scaling is
   // read through weaponRank(), which treats an unranked weapon as rank 1 and lets an
   // evolved weapon inherit its base's maxed rank. Evolutions have the same shape and
@@ -68,15 +87,15 @@
     blaster: {
       name: 'Blaster', icon: '✦', tag: 'PHYSICAL', max: 5, interval: 1,
       blurb: 'Aimed bursts that widen each rank. Evolves into the Arc laser.',
-      description: 'Aimed bursts. Ranks 1→5 widen the volley 1×1, 1×2, 2×2, 2×3, 3×3. Evolves into the Arc laser.',
+      description: 'Aimed bursts. Ranks 1→5 widen the volley 1×1, 1×2, 2×2, 2×3, 3×3. Rounds grow with threat. Evolves into the Arc laser.',
       fire(weapon, target) {
         if (firePattern(weapon, target, 'blaster', fireInterval())) shotSound('blaster');
       }
     },
     gravity: {
       name: 'Gravity', icon: '◉', tag: 'GRAVITY', max: 5, interval: 1,
-      blurb: 'Charged rounds pull enemies together until they crush.',
-      description: 'Aimed rounds charge enemies; ranks widen the volley and add bursts. Charged enemies pull each other together, collide as solid bodies, and crush on contact.',
+      blurb: 'Charged rounds pull enemies together until they crush. Tracks a siege hull.',
+      description: 'Aimed rounds charge enemies; ranks widen the volley and add bursts. Charged enemies pull each other together, collide as solid bodies, and crush on contact. Pull and separation keep every body inside the lane, and sway stays on the portrait at that edge. A siege hull holds its lane when a charged hull or a collision would haul it toward the outpost. While a siege hull is on the field, aim stays on that hull so a charged carrier can gather lighter hulls.',
       fire(weapon, target) {
         if (!firePattern(weapon, target, 'gravity', 1)) return false;
         shotSound('gravity');
@@ -102,7 +121,7 @@
     orbit: {
       name: 'Asteroid belt', icon: '☄', tag: 'BELT', max: 5, interval: .25,
       blurb: 'Orbiting rocks grind anything they touch. No aim needed.',
-      description: 'Rocks orbit your defender and grind enemies they touch. Ranks add rocks. No aim required. Evolves into the Planetary ring.',
+      description: 'Rocks orbit your defender and grind enemies they touch. Ranks add rocks. Contact grows with threat. No aim required. Evolves into the Planetary ring.',
       fire(weapon) {
         const damage = orbitDamage(), rocks = orbitRockPositions(weapon);
         const interval = orbitHitInterval(), splash = orbitSplashRadius();
@@ -132,7 +151,7 @@
     mines: {
       name: 'Mines', icon: '✸', tag: 'MINES', max: 5, interval: 1,
       blurb: 'Rear charges roll with you and blast on contact.',
-      description: 'Drops armed charges behind you that roll with your momentum. Enemies that touch a charge take blast damage. Phase rounds reach out, Volatile rounds leave the ground hot.',
+      description: 'Drops armed charges behind you that roll with your momentum. Enemies that touch a charge take blast damage that grows with threat. Phase rounds reach out, Volatile rounds leave the ground hot.',
       fire(weapon) {
         if (weapon.cooldown > 1e-9) return;
         const pilot = state.pilot, rankNow = mineRank();
@@ -182,7 +201,11 @@
         // evolution, so it starts at zero without any reset code.
         if (!weapons.gravity.fire(weapon, target)) return;
         weapon.volleys = (weapon.volleys || 0) + 1;
-        if (weapon.volleys % SINGULARITY_WELL_EVERY === 0) openWell(target.x, target.y);
+        if (weapon.volleys % SINGULARITY_WELL_EVERY === 0) {
+          // The well opens where the volley lands, not on the hull where it stands.
+          const lead = aimLeadPoint(target) || target;
+          openWell(lead.x, lead.y);
+        }
       }
     },
     absolute: {
@@ -215,7 +238,7 @@
   };
   const EVOLUTION_IDS = Object.keys(evolutions);
   const evolutionIdFor = weapon => EVOLUTION_IDS.find(id => evolutions[id].from === weapon);
-  const upgradeData = id => upgrades[id] || weapons[id] || evolutions[id] || levelActions[id];
+  const upgradeData = id => upgrades[id] || fieldSystems[id] || weapons[id] || evolutions[id] || levelActions[id];
   const keys = new Set();
   let state, paused = false, pointer = null, last = 0, elapsed = 0, bannerTimer, copyFlashTimer;
   let manualHold = false;
@@ -236,8 +259,13 @@
   const doctrines = {
     reroll: { name: 'Choice reroll', icon: '↻', cost: 50, description: 'Once per run, redraw offers when another upgrade is available.' },
     scavenger: { name: 'Scavenger', icon: '✧', cost: 80, description: 'Kills grant extra XP. Daily runs leave this in the hangar.' },
-    secondWind: { name: 'Second wind', icon: '✚', cost: 120, description: 'Once per run, a lethal leak leaves 10 integrity.' }
+    secondWind: { name: 'Second wind', icon: '✚', cost: 120, description: 'Once per run, a lethal hit leaves 10 integrity.' },
+    spotter: { name: 'Spotter', icon: '⌖', cost: 160, description: 'Leak warnings start earlier. Daily runs leave this in the hangar.' },
+    fieldKit: { name: 'Field kit', icon: '✛', cost: 180, description: 'Emergency repair restores 50 integrity instead of 35. Daily runs leave this in the hangar.' },
+    sealant: { name: 'Sealant', icon: '▤', cost: 220, description: 'Once per run, the first ordinary leak costs half. Siege hulls stay full. Daily runs leave this in the hangar.' }
   };
+  const REPAIR_BASE = 35, REPAIR_KIT = 50;
+  const SPOTTER_WARN_SECONDS = 2.4, SPOTTER_WARN_Y = 520;
   const DOCTRINE_IDS = Object.keys(doctrines);
   let autoFire = true;
   // null follows the OS reduced-motion preference. A toggle writes an explicit override.
@@ -389,14 +417,16 @@
   const nextLevelXP = level => 18 + (level - 1) * 12;
   const weaponDamage = () => 40;
   const fireInterval = () => 1;
-  // Hull HP and the Arc laser share this curve. Carrier speed does not, so a beam that
-  // stayed at the old half-shot tick could chip a siege hull and still watch it leak.
+  // Hull HP and weapon damage share this curve. Carrier speed does not, so flat late
+  // damage could chip a siege hull and still watch it leak. Threat 1 stays on the
+  // authored numbers.
   const hullScale = () => 1 + (Math.max(1, (state && state.threat) || 1) - 1) * .22;
+  const blasterDamage = () => weaponDamage() * hullScale();
   // One blaster shot per tick, five ticks a second, scaled with threat so a focused beam
   // can burn a carrier down well before it reaches the outpost.
   const arcDamage = () => weaponDamage() * hullScale();
   const ARC_INTERVAL = .2, ARC_RANGE = 620, ARC_HALF_WIDTH = 12;
-  const orbitDamage = () => (weaponDamage() * .9 + (weaponRank('orbit') - 1) * 12) * (rank('twin') > 0 ? 1.25 : 1);
+  const orbitDamage = () => (weaponDamage() * .9 + (weaponRank('orbit') - 1) * 12) * (rank('twin') > 0 ? 1.25 : 1) * hullScale();
   // The locked weapon is the run's only weapon; an owned evolution replaces it.
   function activeWeaponId() {
     for (const id of EVOLUTION_IDS) if (rank(id) > 0) return id;
@@ -429,7 +459,22 @@
     const rankNow = clamp(weaponRank(base), 1, weapons[base].max);
     return PATTERN_BY_RANK[rankNow - 1];
   };
-  const moveSpeed = () => 270;
+  const moveSpeed = () => BASE_MOVE_SPEED * (1 + THRUSTER_STEP * rank('thrusters'));
+  const leakIsSiege = enemy => !!(enemy && (enemy.type === 'boss' || enemy.role === 'carrier' || enemy.role === 'warden'));
+  function leakCost(enemy) {
+    const raw = enemy && enemy.damage || 0;
+    if (leakIsSiege(enemy)) return raw;
+    return Math.max(1, raw - BULKHEAD_CUT * rank('bulkheads'));
+  }
+  function sealedLeakCost(enemy) {
+    const cost = leakCost(enemy);
+    if (!state.sealant || leakIsSiege(enemy)) return cost;
+    state.sealant = false;
+    return Math.max(1, Math.ceil(cost / 2));
+  }
+  function killScore(enemy) {
+    return Math.round((enemy.xp || 0) * 20 * (1 + BOUNTY_STEP * rank('bounty')));
+  }
   function spawnDelay(threat) {
     const early = Math.max(.3, 1.2 - threat * .06);
     if (threat < LATE_THREAT) return early;
@@ -445,11 +490,11 @@
       enemies: [], bullets: [], mines: [], burns: [], wells: [], zeros: [], particles: [], effects: [], spawnClock: .6,
       pendingShards: [], hitStop: 0, shake: 0, seed: null, mode: 'free', day: '', logged: false,
       replayScore: null, losses: { leak: 0, contact: 0, shot: 0, strike: 0 },
-      kit: {}, rerolls: 0, secondWind: false, feed: [], eliteNoted: false,
+      kit: {}, rerolls: 0, secondWind: false, sealant: false, feed: [], eliteNoted: false,
       packNoted: false, shedNoted: false, shatterNoted: false, zeroNoted: false,
       zeroBurstNoted: false, wellNoted: false, wellImplodeNoted: false,
       mineCapNoted: false, zeroCapNoted: false, wardenMissNoted: false, fieldFullNoted: false,
-      pilot: { x: 240, y: 545, hitTimer: 0, angle: -Math.PI / 2, vx: 0, vy: 0 },
+      pilot: { x: 240, y: 545, hitTimer: 0, hitWindow: 0, angle: -Math.PI / 2, vx: 0, vy: 0 },
       weapons: [], runTime: 0, threat: 1, choices: [], overdrive: 0, integrityWarned: false };
     paused = false; keys.clear(); pointer = null; manualHold = false; restartArmed = false; restartConfirm = 0;
     replayArmed = null; replayConfirm = 0;
@@ -460,7 +505,7 @@
     clearTimeout(bannerTimer); $('banner').classList.remove('visible');
     $('auto-fire').checked = autoFire; closeUpgrade();
     overlay('ONE PILOT. SIX WEAPONS.', 'Choose your<br>weapon.',
-      'Your weapon aims and fires automatically. Pick one of six — tap a card or press 1–6. Each card names the passive that weapon pairs with to evolve. It stays locked until you restart. Dodge, earn XP, rank it up, and evolve it. Keep the base alive.',
+      'Your weapon aims and fires automatically. Pick one of six — tap a card or press 1–6, including the numpad. Each card names the passive that weapon pairs with to evolve. It stays locked until you restart. Dodge, earn XP, rank it up, and evolve it. Keep the base alive.',
       'Start surviving', 'AUTO AIM · LOCKED WEAPON · EVOLUTIONS');
     renderWeaponPicker(); showWeaponPicker();
     message('Pick a weapon. It is locked for this run.');
@@ -657,11 +702,18 @@
   function liveSiege() {
     return (state.enemies || []).find(enemy => enemy.hp > 0 && enemy.type === 'boss');
   }
+  function siegeLeakEta(siege) {
+    if (!(siege && siege.hp > 0) || siege.y >= BASE_LINE) return 0;
+    const seconds = leakSeconds(siege);
+    return Number.isFinite(seconds) ? Math.max(1, Math.ceil(seconds)) : 0;
+  }
   function siegeHint(threat = state.threat) {
     const siege = liveSiege();
     if (siege) {
       const name = siege.role === 'warden' ? 'WARDEN' : 'CARRIER';
-      return siege.phase ? name + ' P' + siege.phase : name;
+      const label = siege.phase ? name + ' P' + siege.phase : name;
+      const eta = siegeLeakEta(siege);
+      return eta ? label + ' · ' + eta + 's' : label;
     }
     const next = (threat || 1) + 1;
     if (next % 8 === 0) return 'WARDEN NEXT';
@@ -702,15 +754,25 @@
     if ($('run-zeros')) {
       const zerosLive = (state.weaponId ? activeWeaponId() : null) === 'absolute';
       $('run-zeros').hidden = !zerosLive;
-      $('run-zeros').innerHTML = zerosLive ? 'FIELDS <strong>' + ((state.zeros || []).length) + '/' + ZERO_CAP + '</strong>' : '';
+      const fields = state.zeros || [];
+      // The soonest field is the next burst, and the next free slot when the cap is full.
+      const soonest = fields.reduce((best, zero) => !best || zero.life < best.life ? zero : best, null);
+      const life = soonest ? ' · ' + Math.max(1, Math.ceil(soonest.life)) + 's' : '';
+      $('run-zeros').innerHTML = zerosLive ? 'FIELDS <strong>' + fields.length + '/' + ZERO_CAP + life + '</strong>' : '';
     }
     if ($('run-wells')) {
       const wellsLive = (state.weaponId ? activeWeaponId() : null) === 'singularity';
       const well = (state.wells || []).find(entry => entry.life > 0);
+      // The strip counts the volleys still due before the next well. A live well
+      // replaces that count with the remaining life.
+      const weapon = (state.weapons || []).find(entry => entry.id === 'singularity');
+      const fired = weapon ? (weapon.volleys || 0) : 0;
+      const left = SINGULARITY_WELL_EVERY - (fired % SINGULARITY_WELL_EVERY);
+      const idle = left === 1 ? 'WELL <strong>NEXT</strong>' : 'WELL <strong>IN ' + left + '</strong>';
       $('run-wells').hidden = !wellsLive;
       $('run-wells').innerHTML = !wellsLive ? ''
         : well ? 'WELL <strong>' + Math.max(1, Math.ceil(well.life)) + 's</strong>'
-        : 'WELL <strong>—</strong>';
+        : idle;
     }
     if ($('run-kit')) {
       const kit = liveKitLabel();
@@ -730,6 +792,9 @@
     if (state.kit && state.kit.reroll) bits.push(state.rerolls > 0 ? 'REROLL' : 'REROLL USED');
     if (state.kit && state.kit.scavenger) bits.push('SCAVENGER');
     if (state.kit && state.kit.secondWind) bits.push(state.secondWind ? 'WIND' : 'WIND USED');
+    if (state.kit && state.kit.spotter) bits.push('SPOTTER');
+    if (state.kit && state.kit.fieldKit) bits.push('KIT');
+    if (state.kit && state.kit.sealant) bits.push(state.sealant ? 'SEAL' : 'SEAL USED');
     return bits.join(' · ');
   }
   function restoreCopyLabel() {
@@ -764,8 +829,20 @@
     const digit = /^Digit([1-6])$/.exec(code) || /^Numpad([1-6])$/.exec(code);
     return digit ? Number(digit[1]) - 1 : -1;
   }
+  function upgradeSlotFromCode(code) {
+    const digit = /^Digit([1-3])$/.exec(code) || /^Numpad([1-3])$/.exec(code);
+    return digit ? Number(digit[1]) - 1 : -1;
+  }
   function typingInField(target) {
     return !!(target && typeof target.closest === 'function' && target.closest('input, textarea'));
+  }
+  function typingText(target) {
+    if (!(target && typeof target.closest === 'function')) return false;
+    if (target.closest('textarea')) return true;
+    const field = target.closest('input');
+    if (!field) return false;
+    const type = String(field.type || 'text').toLowerCase();
+    return type === 'text' || type === 'search' || type === 'password' || type === '';
   }
   function evolutionNeedText(forLoadout) {
     if (!state.weaponId || evolutions[activeWeaponId()]) return '';
@@ -840,6 +917,7 @@
   }
   function message(text, options = {}) {
     $('status').textContent = text;
+    if ($('battle-status')) $('battle-status').textContent = text;
     if (!state) return;
     if (!Array.isArray(state.feed)) state.feed = [];
     if (text && options.log !== false) {
@@ -876,6 +954,7 @@
     state.kit = snapshotKit(runMode);
     state.rerolls = state.kit.reroll ? 1 : 0;
     state.secondWind = !!state.kit.secondWind;
+    state.sealant = !!state.kit.sealant;
     lastRun = { seed: runSeed, mode: runMode, weapon: state.weaponId, day: runDay };
     saveLastRun();
     state.phase = 'combat'; state.spawnClock = .6; syncWeapons();
@@ -914,6 +993,7 @@
     $('kills').textContent = state.kills;
     $('hostiles').textContent = hostilesLabel() + ' ON FIELD';
     $('score').textContent = 'SCORE ' + state.score; $('best').textContent = best;
+    if ($('runs')) $('runs').textContent = String(records.runs);
     renderRunHud();
     renderReplayScore();
     if ($('seed-readout')) {
@@ -947,7 +1027,7 @@
   }
   function damageLabel(id) {
     switch (id) {
-      case 'blaster': return weaponDamage().toFixed(0);
+      case 'blaster': return blasterDamage().toFixed(0);
       case 'arc': return arcDamage().toFixed(0) + '/tick';
       case 'gravity': return gravityImpact().toFixed(0);
       case 'singularity': return 'PULL ×' + SINGULARITY_PULL + ' · RANGE ×' + SINGULARITY_RANGE;
@@ -973,7 +1053,7 @@
   function shotTotalLabel(id) {
     if (id === 'blaster') {
       const pattern = shotPattern(), bullets = pattern.bursts * pattern.parallel;
-      return bullets + ' bullet' + (bullets === 1 ? '' : 's') + ' per cycle · bursts × parallel bullets';
+      return bullets + ' bullet' + (bullets === 1 ? '' : 's') + ' per cycle · bursts × parallel bullets · grows with threat';
     }
     if (isBulletWeapon(id)) {
       const pattern = shotPattern(id), bullets = pattern.bursts * pattern.parallel;
@@ -981,10 +1061,10 @@
         cryo: 'frost rounds · crawl, then shatter',
         absolute: 'frost rounds · a crawl opens a ' + ZERO_RADIUS + ' px field for ' + ZERO_LIFE
           + 's · ' + ZERO_PULSE_STACKS + ' stacks every ' + ZERO_PULSE + 's, then ' + ZERO_BURST_STACKS + ' on expiry',
-        gravity: 'gravity rounds · charged enemies magnetise and collide',
+        gravity: 'gravity rounds · charged enemies magnetise and collide · tracks a siege hull',
         singularity: 'gravity rounds · ' + SINGULARITY_PULL + '× pull force over ' + SINGULARITY_RANGE
           + '× range · every ' + SINGULARITY_WELL_EVERY + 'th volley opens a ' + SINGULARITY_WELL_RADIUS
-          + ' px well for ' + SINGULARITY_WELL_LIFE + 's, then implodes',
+          + ' px well for ' + SINGULARITY_WELL_LIFE + 's, then implodes · tracks a siege hull',
         rad: 'radiation rounds · stacks scale the burn',
         meltdown: 'radiation rounds · stacks scale the burn'
       }[id];
@@ -992,14 +1072,14 @@
     }
     return ({
       arc: 'arc laser · pierces every enemy in the aim line, tracks a siege hull, grows with threat',
-      orbit: 'asteroid belt · ' + orbitRockCount() + ' rock' + (orbitRockCount() === 1 ? '' : 's') + ' in orbit, contact damage, no aiming',
-      twin: 'planetary ring · ' + orbitRockCount() + ' rocks, faster spin, harder contact',
+      orbit: 'asteroid belt · ' + orbitRockCount() + ' rock' + (orbitRockCount() === 1 ? '' : 's') + ' in orbit, contact damage that grows with threat, no aiming',
+      twin: 'planetary ring · ' + orbitRockCount() + ' rocks, faster spin, harder contact that grows with threat',
       mines: 'mine layer · ' + (mineRank() >= 4 ? '2 charges' : '1 charge') + ' per drop · live '
         + ((state.mines || []).length) + '/' + mineCap()
-        + ' · charges roll with your momentum'
+        + ' · charges roll with your momentum · blast grows with threat'
         + (rank('pierce') > 0 ? ' · phase fuse' : rank('blast') > 0 ? ' · volatile burn' : ''),
       cluster: 'cluster mines · live ' + ((state.mines || []).length) + '/' + mineCap()
-        + ' · detonations scatter sub-charges that inherit the blast'
+        + ' · detonations scatter sub-charges that inherit the blast · blast grows with threat'
     })[id] || '';
   }
   function renderLoadout() {
@@ -1032,20 +1112,35 @@
     }
     // Only passives live in the generic list; the weapon and its evolution are the core row.
     const owned = Object.entries(state.build).filter(([key, count]) => count > 0 && upgrades[key]);
-    if (!owned.length) {
+    const ownedSystems = FIELD_SYSTEM_IDS.filter(key => rank(key) > 0);
+    if (!owned.length && !ownedSystems.length) {
       if (id) return;
       const empty = document.createElement('p'); empty.className = 'empty-build';
       empty.textContent = 'Pick a weapon to lock in. Your upgrades will appear here.'; loadout.append(empty); return;
     }
-    for (const [id, count] of owned) {
-      const data = upgrades[id];
+    for (const [passiveId, count] of owned) {
+      const data = upgrades[passiveId];
       const row = document.createElement('div'); row.className = 'loadout-item';
       const icon = document.createElement('span'); icon.className = 'loadout-icon'; icon.textContent = data.icon;
       const name = document.createElement('strong'); name.textContent = data.name;
       const badge = document.createElement('span'); badge.className = 'loadout-rank';
-      badge.textContent = id === 'repair' ? count + ' USED' : 'RANK ' + count + ' / ' + data.max;
+      badge.textContent = passiveId === 'repair' ? count + ' USED' : 'RANK ' + count + ' / ' + data.max;
       row.append(icon, name, badge); loadout.append(row);
-      const hint = currentPassiveHint(id);
+      const hint = currentPassiveHint(passiveId);
+      if (hint) {
+        const line = document.createElement('p'); line.className = 'loadout-detail';
+        line.textContent = hint; loadout.append(line);
+      }
+    }
+    for (const systemId of ownedSystems) {
+      const data = fieldSystems[systemId], count = rank(systemId);
+      const row = document.createElement('div'); row.className = 'loadout-item';
+      const icon = document.createElement('span'); icon.className = 'loadout-icon'; icon.textContent = data.icon;
+      const name = document.createElement('strong'); name.textContent = data.name;
+      const badge = document.createElement('span'); badge.className = 'loadout-rank';
+      badge.textContent = 'RANK ' + count + ' / ' + data.max;
+      row.append(icon, name, badge); loadout.append(row);
+      const hint = currentPassiveHint(systemId);
       if (hint) {
         const line = document.createElement('p'); line.className = 'loadout-detail';
         line.textContent = hint; loadout.append(line);
@@ -1082,17 +1177,50 @@
     }
     return choices;
   }
+  function evolvedNow() {
+    return EVOLUTION_IDS.some(id => rank(id) > 0);
+  }
+  function openFieldSystems() {
+    if (!evolvedNow()) return [];
+    return FIELD_SYSTEM_IDS.filter(id => rank(id) < fieldSystems[id].max);
+  }
+  function rotateOffers(list) {
+    if (list.length < 2) return list.slice();
+    const offset = (state.level || 0) % list.length;
+    return list.slice(offset).concat(list.slice(0, offset));
+  }
+  function fillFieldSystems(choices, previous) {
+    if (choices.length >= 3) return choices;
+    const open = openFieldSystems().filter(id => !choices.includes(id));
+    if (!open.length) return choices;
+    const fresh = previous ? open.filter(id => !previous.includes(id)) : open;
+    const stale = previous ? open.filter(id => previous.includes(id)) : [];
+    for (const id of rotateOffers(fresh).concat(rotateOffers(stale))) {
+      if (choices.length >= 3) break;
+      choices.push(id);
+    }
+    return choices;
+  }
   function pickChoices(previous = null) {
     const pool = shuffle(availableChoices());
-    if (pool.length <= 3) return pool;
-    // Never shuffle away a promised evolution, its refit, or a fresh reroll.
-    const priority = id => !!evolutions[id] || id === 'refit' || (previous && !previous.includes(id));
-    const required = pool.filter(priority);
-    return required.concat(pool.filter(id => !required.includes(id))).slice(0, 3);
+    let choices;
+    if (pool.length <= 3) choices = pool.slice();
+    else {
+      // Never shuffle away the next weapon rank, a promised evolution, its refit, or a fresh reroll.
+      const priority = id => id === state.weaponId || !!evolutions[id] || id === 'refit' || (previous && !previous.includes(id));
+      const required = pool.filter(priority);
+      choices = required.concat(pool.filter(id => !required.includes(id))).slice(0, 3);
+    }
+    return fillFieldSystems(choices, previous);
   }
   function canRerollChoices() {
-    return state.phase === 'upgrade' && state.rerolls > 0
-      && availableChoices().some(id => !state.choices.includes(id));
+    if (state.phase !== 'upgrade' || state.rerolls <= 0) return false;
+    const shown = state.choices || [];
+    const base = availableChoices();
+    if (base.some(id => !shown.includes(id))) return true;
+    // Systems only occupy leftover slots, so a full base sheet cannot reroll into them.
+    if (base.length >= 3) return false;
+    return openFieldSystems().some(id => !shown.includes(id));
   }
   function nextRankHint(id) {
     const next = rank(id) + 1;
@@ -1124,6 +1252,9 @@
       if (weapon === 'gravity') return 'Next rank adds ' + (28 + next * 12) + ' px to the charge burst.';
       return 'Next rank explodes in a ' + (28 + next * 12) + ' px radius.';
     }
+    if (id === 'thrusters') return 'Next rank moves the defender at ' + Math.round(BASE_MOVE_SPEED * (1 + THRUSTER_STEP * next)) + ' px/s.';
+    if (id === 'bulkheads') return 'Next rank cuts ordinary leaks by ' + (BULKHEAD_CUT * next) + ', never below 1. Siege hulls stay full.';
+    if (id === 'bounty') return 'Next rank pays ' + Math.round((1 + BOUNTY_STEP * next) * 100) + '% kill score.';
     return '';
   }
   function currentPassiveHint(id) {
@@ -1143,7 +1274,10 @@
       if (weapon === 'gravity' || weapon === 'singularity') return 'Charge burst radius: ' + gravitySplashRadius() + ' px.';
       return 'Explodes in a ' + (28 + owned * 12) + ' px radius.';
     }
-    if (id === 'repair') return 'Restores 35 integrity each use, up to 100.';
+    if (id === 'repair') return 'Restores ' + repairAmount() + ' integrity each use, up to 100.';
+    if (id === 'thrusters') return 'Defender speed ' + Math.round(moveSpeed()) + ' px/s.';
+    if (id === 'bulkheads') return 'Ordinary leaks cost ' + (BULKHEAD_CUT * owned) + ' less, never below 1. Siege hulls stay full.';
+    if (id === 'bounty') return 'Kill score ×' + (1 + BOUNTY_STEP * owned).toFixed(1) + '.';
     return '';
   }
   function renderUpgradeChoices() {
@@ -1157,6 +1291,7 @@
         : id === 'refit' ? 'SWAP · KEEP RANK'
         : id === 'overdrive' ? 'TEMPORARY · +' + OVERDRIVE_SECONDS + 's'
         : id === 'repair' ? 'INSTANT RECOVERY'
+        : fieldSystems[id] ? 'SYSTEM · RANK ' + (rank(id) + 1) + ' / ' + data.max
         : id === state.weaponId ? 'WEAPON · RANK ' + (rank(id) + 1) + ' / ' + data.max
         : 'RANK ' + (rank(id) + 1) + ' / ' + data.max;
       const name = document.createElement('strong'); name.textContent = data.name;
@@ -1170,6 +1305,8 @@
         const effect = state.weaponId === 'orbit' ? 'Belt spin and contact rate' : 'Weapon fire rate';
         description.textContent = effect + ' ×' + OVERDRIVE_RATE + ' for ' + OVERDRIVE_SECONDS
           + ' seconds of combat. Picking again adds time, not speed.';
+      } else if (id === 'repair') {
+        description.textContent = 'Restore ' + repairAmount() + ' base integrity immediately, up to 100.';
       } else if (oppositeRounds[id]) {
         const pairing = id === evo.requires ? 'Pairs with ' + evo.name + '.' : 'Requires a rank-5 refit for ' + evo.name + '.';
         description.textContent = rank(id) ? hint : hint + ' ' + pairing;
@@ -1188,7 +1325,7 @@
     }
     if ($('upgrade-hint')) {
       const shortcuts = state.choices.map((_, index) => index + 1).join(' / ');
-      $('upgrade-hint').textContent = 'CHOOSE WITH ' + shortcuts + (canReroll ? ' · REROLL WITH R' : ' OR TAP A CARD');
+      $('upgrade-hint').textContent = 'CHOOSE WITH ' + shortcuts + ' OR THE NUMPAD' + (canReroll ? ' · REROLL WITH R' : ' OR TAP A CARD');
     }
     container.children[0]?.focus({ preventScroll: true });
   }
@@ -1204,8 +1341,9 @@
       const rankLabel = !id ? '' : evolutions[id] ? 'evolved' : 'rank ' + rank(state.weaponId) + '/' + weapons[state.weaponId].max;
       const need = evolutionNeedText(false);
       const integrity = 'Integrity ' + Math.ceil(state.health) + '%.';
+      const systems = evolvedNow() ? ' Field systems fill any empty slot.' : '';
       $('upgrade-description').textContent = data
-        ? data.name + ' · ' + rankLabel + '. ' + integrity + ' ' + (need ? need + ' ' : '') + 'Pick one upgrade. Combat resumes after your choice.'
+        ? data.name + ' · ' + rankLabel + '. ' + integrity + ' ' + (need ? need + ' ' : '') + 'Pick one upgrade.' + systems + ' Combat resumes after your choice.'
         : integrity + ' Pick one upgrade. Combat resumes after your choice.';
     }
     $('upgrade-modal').hidden = false; document.body.classList.add('choosing-upgrade');
@@ -1243,7 +1381,7 @@
     let repaired = 0;
     if (id === 'repair') {
       const before = state.health;
-      state.health = Math.min(100, state.health + 35);
+      state.health = Math.min(100, state.health + repairAmount());
       repaired = Math.round(state.health - before);
     }
     if (data.ready) {
@@ -1260,6 +1398,7 @@
     if (id === 'repair') message('Emergency repair restored ' + repaired + ' integrity. Integrity ' + Math.ceil(state.health) + '%.');
     else if (id === 'overdrive') message('Overdrive ×' + OVERDRIVE_RATE + ' · ' + Math.ceil(state.overdrive) + 's remaining.');
     else if (id === 'refit') message(upgrades[evo.requires].name + ' fitted. ' + evo.name + ' is ready.');
+    else if (fieldSystems[id]) message(data.name + ' rank ' + rank(id) + '. ' + currentPassiveHint(id));
     else message(data.name + ' acquired. ' + (evo.ready() ? evo.name + ' is ready.' : 'Keep moving and let your weapon work.'));
     updateUI();
     noteIntegrity();
@@ -1364,6 +1503,11 @@
     if (enemy.type === 'shard') return { rate: 3.2, amp: 12 };
     return { rate: .8, amp: 16 };
   }
+  function carrierSpreads(phase) {
+    return phase === 1 ? [-.24, 0, .24]
+      : phase === 2 ? [-.36, -.18, 0, .18, .36]
+      : [-.48, -.32, -.16, 0, .16, .32, .48];
+  }
   function fireHostile(x, y, angle, speed, damage) {
     state.bullets.push({ x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
       enemy: true, radius: 6, color: '#ffd36a', life: 6, damage });
@@ -1384,8 +1528,8 @@
         enemy.strike.life -= dt;
         enemy.telegraph = Math.max(0, enemy.strike.life);
         if (enemy.strike.life <= 0) {
-          if (distance(pilot, enemy.strike) < WARDEN_STRIKE_RADIUS + 13 && pilot.hitTimer <= 0) {
-            pilot.hitTimer = .7; damageBase(8, 'strike'); burst(enemy.strike.x, enemy.strike.y, '#ffd36a', 16);
+          if (distance(pilot, enemy.strike) < WARDEN_STRIKE_RADIUS + PILOT_HIT_RADIUS && pilot.hitTimer <= 0) {
+            pilot.hitTimer = .7; pilot.hitWindow = .7; damageBase(8, 'strike'); burst(enemy.strike.x, enemy.strike.y, '#ffd36a', 16);
           } else {
             burst(enemy.strike.x, enemy.strike.y, '#ff8f5a', 10);
             noteOnce('wardenMissNoted', 'The warden strike missed.');
@@ -1395,7 +1539,7 @@
         return;
       }
       enemy.attackClock -= dt;
-      enemy.telegraph = enemy.attackClock < .7 ? .7 - enemy.attackClock : 0;
+      enemy.telegraph = enemy.attackClock < WARDEN_WINDUP ? WARDEN_WINDUP - enemy.attackClock : 0;
       if (enemy.attackClock <= 0) enemy.strike = { x: pilot.x, y: pilot.y, life: .75 };
       return;
     }
@@ -1407,16 +1551,18 @@
       message('The carrier called two escorts.');
     }
     enemy.attackClock -= dt;
-    const windup = phase === 3 ? .7 : .45;
+    const windup = phase === 3 ? CARRIER_LATE_WINDUP : CARRIER_WINDUP;
     enemy.telegraph = enemy.attackClock < windup ? windup - enemy.attackClock : 0;
     if (enemy.attackClock > 0) return;
     const angle = Math.atan2(pilot.y - enemy.y, pilot.x - enemy.x);
-    const spreads = phase === 1 ? [-.24, 0, .24] : phase === 2 ? [-.36, -.18, 0, .18, .36] : [-.48, -.32, -.16, 0, .16, .32, .48];
     const speed = phase === 3 ? 175 : 145;
-    for (const spread of spreads) fireHostile(enemy.x, enemy.y + 25, angle + spread, speed, phase === 3 ? 5 : 4);
+    for (const spread of carrierSpreads(phase)) fireHostile(enemy.x, enemy.y + 25, angle + spread, speed, phase === 3 ? 5 : 4);
     enemy.attackClock = phase === 1 ? 2.3 : phase === 2 ? 1.7 : 1.35;
   }
   const BASE_LINE = 623, LEAK_WARN_Y = 560, LEAK_WARN_SECONDS = 1.6, SHARD_SHED_LIFE = .55;
+  function repairAmount() { return doctrineOn('fieldKit') ? REPAIR_KIT : REPAIR_BASE; }
+  function leakWarnY() { return doctrineOn('spotter') ? SPOTTER_WARN_Y : LEAK_WARN_Y; }
+  function leakWarnSeconds() { return doctrineOn('spotter') ? SPOTTER_WARN_SECONDS : LEAK_WARN_SECONDS; }
   function aimTarget() {
     return state.enemies.reduce((nearest, enemy) => enemy.hp > 0 && enemy.y >= 0 && enemy.y < BASE_LINE &&
       (!nearest || distance(state.pilot, enemy) < distance(state.pilot, nearest)) ? enemy : nearest, null);
@@ -1424,13 +1570,128 @@
   function leakPace(enemy) {
     return enemy.breach === true ? 1.85 : enemy.diving === 'windup' ? .35 : 1;
   }
+  // Magnet, well, and rebound rewrite y after the walk. A hauled hull can reach the
+  // outpost sooner than its spawn speed, so leak warnings read that pace.
+  function gravityHaulY(enemy) {
+    if (!enemy || !(rank('gravity') > 0 || rank('singularity') > 0)) return 0;
+    let haul = 0;
+    const pullForce = gravityPullForce(), pullRange = gravityPullRange();
+    for (const puller of state.enemies) {
+      if (puller === enemy || puller.hp <= 0 || !(puller.charge > 0)) continue;
+      const speed = pullForce * (0.55 + 0.45 * (puller.charge / GRAVITY_MAX));
+      const dx = puller.x - enemy.x, dy = puller.y - enemy.y, span = Math.hypot(dx, dy);
+      if (span > pullRange || span < 1e-6) continue;
+      const grip = Math.min(1, (puller.radius * puller.radius) / (enemy.radius * enemy.radius));
+      const step = speed * Math.sqrt(1 - span / pullRange) * grip;
+      const drop = dy / span * step * .55;
+      haul += leakIsSiege(enemy) ? Math.min(0, drop) : drop;
+    }
+    if (rank('singularity') > 0) {
+      const force = wellPullForce(), range = wellPullRange();
+      for (const well of state.wells || []) {
+        if (!(well.life > 0)) continue;
+        const dx = well.x - enemy.x, dy = well.y - enemy.y, span = Math.hypot(dx, dy);
+        if (span > range || span < 1e-6) continue;
+        const step = force * Math.sqrt(1 - span / range);
+        const drop = dy / span * step * .55;
+        haul += leakIsSiege(enemy) ? Math.min(0, drop) : drop;
+      }
+    }
+    return haul;
+  }
+  // Collision rebound damps within a fraction of a second. Count only the travel that
+  // rebound still has left across the warning window, not the launch speed as a lasting pace.
+  function reboundLeakPace(enemy) {
+    let vy = enemy.vy || 0;
+    if (!(vy) || !(rank('gravity') > 0 || rank('singularity') > 0)) return vy;
+    if (leakIsSiege(enemy) && vy > 0) return 0;
+    const window = Math.max(leakWarnSeconds(), 1e-6);
+    return vy / COLLISION_DAMPING * (1 - Math.exp(-COLLISION_DAMPING * window)) / window;
+  }
+  function leakSpeed(enemy) {
+    return advanceSpeed(enemy) * leakPace(enemy) + gravityHaulY(enemy) + reboundLeakPace(enemy);
+  }
+  // Time to the outpost along the coming path: a breach or a finished dive wind-up changes
+  // pace while the hull is still above the slow warning line. Haul and damped rebound stay in.
+  function leakSeconds(enemy) {
+    if (!(enemy && enemy.hp > 0) || enemy.y >= BASE_LINE) return 0;
+    const fields = frostSnapshot();
+    const gravityOn = rank('gravity') > 0 || rank('singularity') > 0;
+    const wellOn = rank('singularity') > 0 && (state.wells || []).some(well => well.life > 0);
+    const frostOn = rank('absolute') > 0;
+    const siege = leakIsSiege(enemy);
+    let vy = enemy.vy || 0;
+    const dt = 1 / 60;
+    let elapsed = 0;
+    // A Gravity pile keeps walking, so the haul that will reach the outpost is the one
+    // along that path, not the pull frozen at the current spacing. A frost pile does the
+    // same, so a crawl that plants a field during the walk can chill a hull that enters it.
+    const pile = gravityOn || wellOn || frostOn;
+    const bodies = pile ? state.enemies.filter(other => other.hp > 0).map(other => {
+      const body = pathBody(other);
+      body.enemy = other; body.charge = other.charge || 0; body.timer = other.chargeTimer || 0;
+      body.vx = other.vx || 0; body.vy = other.vy || 0;
+      return body;
+    }) : null;
+    const body = bodies ? bodies.find(entry => entry.enemy === enemy) : pathBody(enemy);
+    if (!body) return Infinity;
+    const wellLives = (state.wells || []).map(well => well.life);
+    while (body.y < BASE_LINE && elapsed < 30) {
+      if (frostOn && bodies) stepPathFrost(bodies, fields, dt);
+      else pulsePathFrost(body, fields, dt);
+      if (body.frozen && body.cryoStacks >= (body.cryoFreezeStacks || 0) + cryoShatterGap()) return Infinity;
+      if (bodies) {
+        // Live wells, magnets, and collisions run before the walk. The predicted pile
+        // follows that order so a haul reads the spacing the frame actually uses.
+        // Those passes still read the swayed x from the start of the frame.
+        holdPathFrame(bodies);
+        const sample = framePoint;
+        if (wellOn) pullPathWells(bodies, wellLives, dt, sample, false);
+        if (gravityOn) {
+          const pullForce = gravityPullForce(), pullRange = gravityPullRange();
+          for (const puller of bodies) {
+            if (!(puller.charge > 0)) continue;
+            const from = sample(puller);
+            const speed = pullForce * (0.55 + 0.45 * (puller.charge / GRAVITY_MAX));
+            for (const other of bodies) {
+              if (other === puller) continue;
+              const at = sample(other);
+              const dx = from.x - at.x, dy = from.y - at.y, span = Math.hypot(dx, dy);
+              if (span > pullRange || span < 1e-6) continue;
+              const grip = Math.min(1, (puller.radius * puller.radius) / (other.radius * other.radius));
+              const haul = speed * Math.sqrt(1 - span / pullRange) * dt * grip;
+              other.originX = clamp(other.originX + dx / span * haul, other.radius, W - other.radius);
+              const drop = dy / span * haul * .55;
+              other.y += leakIsSiege(other.enemy) ? Math.min(0, drop) : drop;
+            }
+          }
+        }
+        for (const entry of bodies) {
+          if (!(entry.charge > 0)) continue;
+          entry.timer -= dt;
+          if (entry.timer <= 0) { entry.charge = 0; entry.timer = 0; }
+        }
+        if (gravityOn) separatePath(bodies, dt);
+        for (const entry of bodies) advancePath(entry, dt);
+        if (gravityOn) for (const entry of bodies) reboundPath(entry, dt);
+      } else advancePath(body, dt);
+      if (vy && !(bodies && gravityOn)) {
+        if (gravityOn) {
+          vy *= Math.exp(-COLLISION_DAMPING * dt);
+          if (siege && vy > 0) vy = 0;
+        }
+        body.y += vy * dt;
+      }
+      elapsed += dt;
+    }
+    return body.y >= BASE_LINE ? elapsed : Infinity;
+  }
   function leakingSoon(enemy) {
     if (!(enemy && enemy.hp > 0 && enemy.y >= 0 && enemy.y < BASE_LINE)) return false;
     // Slow hulls still warn once they cross the old line. Fast hulls warn earlier, when
     // the remaining time to the outpost is short enough that a late read would miss them.
-    if (enemy.y >= LEAK_WARN_Y) return true;
-    const speed = advanceSpeed(enemy) * leakPace(enemy);
-    return (BASE_LINE - enemy.y) / Math.max(1, speed) <= LEAK_WARN_SECONDS;
+    if (enemy.y >= leakWarnY()) return true;
+    return leakSeconds(enemy) <= leakWarnSeconds();
   }
   function enteringSoon(enemy) {
     return !!(enemy && enemy.hp > 0 && enemy.y < 0);
@@ -1465,6 +1726,14 @@
   function guardedNow() {
     return !!(state && state.pilot && state.pilot.hitTimer > 0);
   }
+  // The contact ring appears only when a hull is close enough that a ram is imminent.
+  function contactNearNow(enemy) {
+    return !!(state && state.phase === 'combat' && state.pilot && enemy && enemy.hp > 0 && enemy.y >= 0
+      && distance(enemy, state.pilot) < enemy.radius + PILOT_CONTACT_RADIUS + 28);
+  }
+  function contactCloseNow() {
+    return !!(state && state.enemies && state.enemies.some(contactNearNow));
+  }
   function chargedNow(enemy) {
     return !!(enemy && enemy.hp > 0 && enemy.charge > 0);
   }
@@ -1495,7 +1764,7 @@
   // and the aim moves on. That spreads stacks instead of stacking one enemy into absurdity
   // while its neighbours walk through unopposed.
   function radRisk(enemy) {
-    const reach = Math.max(0, BASE_LINE - enemy.y) / Math.max(1, advanceSpeed(enemy));
+    const reach = leakSeconds(enemy);
     const dps = radDps(enemy);
     // Capped rather than Infinity so risk stays comparable and tie-breaks work. Any enemy
     // with no radiation on it is maximally urgent: it will never die on its own.
@@ -1518,7 +1787,7 @@
     return best;
   }
   // A siege hull is the leak that ends a run. Prefer the one closest to the outpost so
-  // the Arc laser keeps burning the carrier after escorts or trash step nearer.
+  // aimed weapons keep working that hull after escorts or trash step nearer.
   function siegeAimTarget() {
     let best = null;
     for (const enemy of state.enemies) {
@@ -1527,19 +1796,50 @@
     }
     return best;
   }
-  // Aim is weapon-aware: Rad wants whoever is about to leak through; the Arc laser locks
-  // a siege hull when one is visible; everything else wants the nearest visible threat.
-  // The reticle follows the same choice.
+  // Aim is weapon-aware: Rad wants whoever is about to leak through; every other aimed
+  // weapon locks a siege hull when one is visible, because that leak ends the run.
+  // Area weapons ignore aim. The reticle follows the same choice.
   function weaponTarget() {
     const id = state.phase === 'ready' ? null : activeWeaponId();
     if (id === 'rad' || id === 'meltdown') return radAimTarget();
-    if (id === 'arc') return siegeAimTarget() || aimTarget();
+    if (id && weaponAims(id)) return siegeAimTarget() || aimTarget();
     return aimTarget();
   }
   // Area weapons ignore aim; the reticle and facing only move for aimed weapons.
   const weaponAims = id => !['orbit', 'twin'].includes(id);
   function arcCorridorNow() {
     return state.phase === 'combat' && activeWeaponId() === 'arc' && !!weaponTarget();
+  }
+  function mineDropNow() {
+    const id = state.weaponId ? activeWeaponId() : null;
+    // Mines drop on cadence even when the lane is clear, so the next charge stays marked.
+    return state.phase === 'combat' && (id === 'mines' || id === 'cluster');
+  }
+  // The next drop uses the phase after the coming increment, matching the fire path.
+  function nextMineDrops() {
+    const weapon = state.weapons[0];
+    const rankNow = mineRank();
+    const phase = (((weapon && weapon.phase) || 0) + 1) % 5;
+    const slots = rankNow >= 4 ? [phase, (phase + 3) % 5] : [phase];
+    return slots.map(slot => mineAt(state.pilot, (slot - 2) * MINE_LATERAL, rankNow));
+  }
+  // A moving drop rolls before it arms. Walk that skid the same way the live charge does,
+  // so the mark sits where the blast will actually land.
+  function mineRest(drop) {
+    let x = drop.x, y = drop.y, vx = drop.vx || 0, vy = drop.vy || 0;
+    const dt = 1 / 60;
+    for (let step = 0; step < 180; step++) {
+      const speed = Math.hypot(vx, vy);
+      if (!(speed > 0)) break;
+      const next = Math.max(0, speed - MINE_ROLL_FRICTION * dt);
+      const scale = next / speed;
+      vx *= scale; vy *= scale;
+      x = clamp(x + vx * dt, 18, W - 18);
+      y = clamp(y + vy * dt, 64, H - 70);
+      if (x <= 18 || x >= W - 18) vx = 0;
+      if (y <= 64 || y >= H - 70) vy = 0;
+    }
+    return { x, y };
   }
   function blasterTarget() { return weaponTarget(); }
   const ORBIT_ROCK_RADIUS = 11;
@@ -1607,7 +1907,7 @@
   }
   const mineRank = () => clamp(weaponRank('mines'), 1, MINE_RANKS.length);
   const mineStats = () => MINE_RANKS[mineRank() - 1];
-  const mineDamage = () => mineStats().damage;
+  const mineDamage = () => mineStats().damage * hullScale();
   const mineRadius = () => mineStats().radius;
   // A dropped charge inherits the pilot's velocity, scaled by rank, so a moving drop travels.
   // The roll speed is capped at the read site so an edge snap or reset cannot fling a charge.
@@ -1676,7 +1976,7 @@
   // Kinetic roll: a charge dropped while moving inherits the pilot's velocity and skids to a
   // stop before it arms. Friction is a flat decel, and the cap keeps a full-sprint drop from
   // crossing the arena. Roll distance scales with rank so ranking the layer has a movement payoff.
-  // At the 270 px/s walk speed this carries a charge roughly 90 px before it stops.
+  // At the 270 px/s base walk speed this carries a charge roughly 90 px before it stops. Thrusters raise that speed.
   const MINE_ROLL_FRICTION = 400, MINE_ROLL_CAP = 520, MINE_ROLL_RANK_BONUS = .18;
   // Phase rounds: a proximity fuse trips a charge before a body touches its core. Volatile
   // rounds: a wider blast plus a short burn patch left on the ground.
@@ -1685,7 +1985,7 @@
   const MINE_BURN_SECONDS = 1.4, MINE_BURN_INTERVAL = .2;
   // Cluster mines: sub-charges inherit the parent's resolved blast instead of a fixed half.
   // Two per detonation, drawn smaller and hotter so a chained blast reads as a different object.
-  const CLUSTER_SUBS = 2;
+  const CLUSTER_SUBS = 2, CLUSTER_SCATTER = 34, CLUSTER_ARM = .2;
   const CLUSTER_RADIUS_FRACTION = .45, CLUSTER_DAMAGE_FRACTION = .5;
   // Slow stacks persist until the target shatters. `chill` is the derived 0→1 slow fraction
   // from the diminishing curve; `cryoStacks` is the stack count the player is building.
@@ -1739,6 +2039,12 @@
       if (enemy.frozen) hit(enemy, 0);
     }
   }
+  function soonestZeroNow(zero) {
+    const fields = state.zeros || [];
+    if (!zero || fields.length < ZERO_CAP) return false;
+    const soonest = fields.reduce((best, entry) => !best || entry.life < best.life ? entry : best, null);
+    return soonest === zero;
+  }
   function updateZeros(dt) {
     if (!state.zeros.length) return;
     // Fields chill only in an Absolute zero run. A stale field from another run still
@@ -1782,13 +2088,15 @@
   // Radiation is pure damage over time: no direct damage at all. Damage per second is
   // linear in stacks, so every round makes the next second hurt more. Meltdown raises the
   // per-stack value and makes stacks spread on death.
-  const radDpsPerStack = () => weaponDamage() * (rank('meltdown') > 0 ? .15 : .1);
+  // Radiation and Gravity share the hull curve with the Arc laser, so a focused late
+  // carrier can still die before it leaks. Threat 1 stays on the authored numbers.
+  const radDpsPerStack = () => weaponDamage() * (rank('meltdown') > 0 ? .15 : .1) * hullScale();
   const radStacks = enemy => enemy.rad || 0;
   const radDps = enemy => radStacks(enemy) * radDpsPerStack();
   // Gravity pays no direct damage and no burn. Charge only pulls; the damage is the
   // crush when a charged enemy overlaps another. A lone charged enemy is harmless.
-  const gravityImpact = () => weaponDamage() * 1.4;
-  const gravityCrush = () => weaponDamage() * .9;
+  const gravityImpact = () => weaponDamage() * 1.4 * hullScale();
+  const gravityCrush = () => weaponDamage() * .9 * hullScale();
   const gravitySplashRadius = () => {
     const rankNow = Math.min(weaponRank('gravity'), 3);
     return 34 + rankNow * 8 + (rank('blast') ? 28 + rank('blast') * 12 : 0);
@@ -1836,8 +2144,11 @@
           if (span <= SINGULARITY_WELL_CORE) { enemy.charge = GRAVITY_MAX; enemy.chargeTimer = GRAVITY_LIFE; }
           if (span < 1e-6) continue;
           const step = force * Math.sqrt(1 - span / range) * dt;
-          enemy.originX += dx / span * step;
-          enemy.y += dy / span * step * .55;
+          enemy.originX = clamp(enemy.originX + dx / span * step, enemy.radius, W - enemy.radius);
+          // A well still gathers trash. A siege hull keeps its lane when the well sits
+          // below it, so a collapse cannot haul a carrier toward the outpost.
+          const haul = dy / span * step * .55;
+          enemy.y += leakIsSiege(enemy) ? Math.min(0, haul) : haul;
         }
         continue;
       }
@@ -1850,7 +2161,7 @@
       noteOnce('wellImplodeNoted', 'The collapse well imploded.');
       // One radius pass, falling off with distance and scaled by the volume it swallowed,
       // so a full pile is cleared rather than nudged.
-      const crush = SINGULARITY_WELL_DAMAGE * (1 + well.swallowed.size / SINGULARITY_WELL_CROWD);
+      const crush = SINGULARITY_WELL_DAMAGE * hullScale() * (1 + well.swallowed.size / SINGULARITY_WELL_CROWD);
       for (const enemy of state.enemies) {
         if (enemy.hp <= 0) continue;
         const span = distance(enemy, well), reach = well.radius + enemy.radius;
@@ -1891,8 +2202,14 @@
         const ma = a.radius * a.radius, mb = b.radius * b.radius, total = ma + mb;
         if (overlap > COLLISION_SLOP) {
           const correction = Math.min(overlap - COLLISION_SLOP, 8) * approach;
-          a.originX -= nx * correction * (mb / total); a.y -= ny * correction * (mb / total);
-          b.originX += nx * correction * (ma / total); b.y += ny * correction * (ma / total);
+          a.originX = clamp(a.originX - nx * correction * (mb / total), a.radius, W - a.radius);
+          b.originX = clamp(b.originX + nx * correction * (ma / total), b.radius, W - b.radius);
+          // A siege hull keeps its lane when separation would shove it toward the outpost.
+          // Trash still takes its share, so the pile opens without accelerating the leak.
+          const aY = a.y - ny * correction * (mb / total);
+          const bY = b.y + ny * correction * (ma / total);
+          a.y = leakIsSiege(a) ? Math.min(a.y, aY) : aY;
+          b.y = leakIsSiege(b) ? Math.min(b.y, bY) : bY;
         }
         // Only a magnet squeezes: bounce and crush both need a charged participant.
         const strength = Math.max(a.charge || 0, b.charge || 0);
@@ -1909,6 +2226,8 @@
         const push = Math.min(overlap, 6) * COLLISION_BOUNCE * scale;
         a.vx -= nx * push * (mb / total); a.vy -= ny * push * (mb / total);
         b.vx += nx * push * (ma / total); b.vy += ny * push * (ma / total);
+        if (leakIsSiege(a) && a.vy > 0) a.vy = 0;
+        if (leakIsSiege(b) && b.vy > 0) b.vy = 0;
         if (overlap > 1 && a.impactClock <= 0 && b.impactClock <= 0) {
           const impact = gravityImpact() * scale;
           hit(a, impact); hit(b, impact);
@@ -1920,6 +2239,7 @@
     for (const enemy of enemies) {
       enemy.vx = clamp((enemy.vx || 0) * damping, -COLLISION_MAX_SPEED, COLLISION_MAX_SPEED);
       enemy.vy = clamp((enemy.vy || 0) * damping, -COLLISION_MAX_SPEED, COLLISION_MAX_SPEED);
+      if (leakIsSiege(enemy) && enemy.vy > 0) enemy.vy = 0;
     }
   }
   // Bullets carry their weapon id; the weapon decides what contact means.
@@ -1945,12 +2265,405 @@
     const weapon = state.weapons.find(entry => entry.id === 'blaster');
     if (weapon) weapons.blaster.fire(weapon, target);
   }
+  function frostSnapshot() {
+    return (state.zeros || []).map(zero => ({
+      x: zero.x, y: zero.y, radius: zero.radius, life: zero.life, clock: zero.clock, burst: false
+    }));
+  }
+  function chillPathBody(body, stacks, fields) {
+    body.cryoStacks = (body.cryoStacks || 0) + stacks;
+    const kept = 1 - cryoSlowPerStack(body);
+    body.slow = 1 - Math.pow(kept, body.cryoStacks);
+    if (!body.frozen && body.speed * (1 - body.slow) <= CRYO_FREEZE_SPEED) {
+      body.frozen = true;
+      body.cryoFreezeStacks = body.cryoStacks;
+      // Absolute zero plants on the crawl. A field that opens during the flight or the
+      // leak walk has to chill anyone who then stands in it.
+      if (fields && rank('absolute') > 0) plantPathZero(body, fields);
+    }
+    body.chill = chillSpeedFactor({ speed: body.speed, chill: body.slow, frozen: body.frozen });
+  }
+  function plantPathZero(body, fields) {
+    let live = 0;
+    for (const zero of fields) if (!zero.burst) live++;
+    if (live >= ZERO_CAP) return;
+    const point = pathPoint(body);
+    fields.push({ x: point.x, y: point.y, radius: ZERO_RADIUS, life: ZERO_LIFE, clock: ZERO_PULSE, burst: false });
+  }
+  function pathPoint(body) {
+    const sway = swayOf(body.enemy || body);
+    const weave = body.diving === true ? 0 : Math.sin((body.time || 0) * sway.rate) * sway.amp;
+    return { x: clamp(body.originX + weave, body.radius, W - body.radius), y: body.y };
+  }
+  // Wells, magnets, and collisions read the swayed hull from the start of the frame.
+  // A haul rewrites the lane at once, and the live x stays put until the walk.
+  function holdPathFrame(bodies) {
+    for (const body of bodies) body.heldX = pathPoint(body).x;
+  }
+  function framePoint(body) {
+    return { x: body.heldX, y: body.y };
+  }
+  // Frost fields pulse before the lane walks, so a hull that will crawl during the flight
+  // is led and warned at that slower pace. The live field reads the swayed hull, not the lane.
+  function pulsePathFrost(body, fields, dt) {
+    if (!(rank('absolute') > 0) || !fields.length) return;
+    const point = pathPoint(body);
+    const x = point.x, y = point.y;
+    for (const zero of fields) {
+      if (zero.burst) continue;
+      zero.life -= dt;
+      const inside = Math.hypot(x - zero.x, y - zero.y) <= zero.radius + body.radius;
+      if (zero.life > 0) {
+        zero.clock -= dt;
+        if (zero.clock > 0) continue;
+        zero.clock += ZERO_PULSE;
+        if (inside) chillPathBody(body, ZERO_PULSE_STACKS, fields);
+        continue;
+      }
+      zero.burst = true;
+      if (inside) chillPathBody(body, ZERO_BURST_STACKS, fields);
+    }
+  }
+  // Tick each field once, then chill the whole pile. A crawl frees its slot before the
+  // expiry burst, matching the live field, and a new plant waits until the next step.
+  function stepPathFrost(bodies, fields, dt) {
+    if (!(rank('absolute') > 0) || !fields.length) return;
+    const opening = fields.slice();
+    for (const zero of opening) {
+      if (zero.burst) continue;
+      zero.life -= dt;
+      let stacks = 0;
+      if (zero.life > 0) {
+        zero.clock -= dt;
+        if (zero.clock > 0) continue;
+        zero.clock += ZERO_PULSE;
+        stacks = ZERO_PULSE_STACKS;
+      } else {
+        zero.burst = true;
+        stacks = ZERO_BURST_STACKS;
+      }
+      for (const body of bodies) {
+        const point = pathPoint(body);
+        if (Math.hypot(point.x - zero.x, point.y - zero.y) > zero.radius + body.radius) continue;
+        chillPathBody(body, stacks, fields);
+      }
+    }
+  }
+  function pathBody(target) {
+    return {
+      type: target.type, role: target.role, originX: target.originX, y: target.y, time: target.time || 0,
+      speed: target.speed, radius: target.radius, maxHp: target.maxHp, breach: target.breach,
+      diving: target.diving, telegraph: target.telegraph || 0, chill: chillSpeedFactor(target),
+      cryoStacks: target.cryoStacks || 0, slow: target.chill || 0, frozen: !!target.frozen,
+      cryoFreezeStacks: target.cryoFreezeStacks || 0
+    };
+  }
+  // Walk the hull through the flight the same way the live lane does, so a breach or dive
+  // that starts while the round is in the air is already in the lead.
+  function predictPath(target, flightTime) {
+    const body = pathBody(target);
+    if (!(flightTime > 0)) return body;
+    const steps = Math.max(1, Math.ceil(flightTime * 60));
+    const dt = flightTime / steps;
+    const fields = frostSnapshot();
+    // Absolute zero walks the pile so a neighbour's crawl can plant a field the target
+    // then enters. Other weapons keep the single-hull path.
+    if (rank('absolute') > 0) {
+      const bodies = state.enemies.filter(enemy => enemy.hp > 0).map(enemy => {
+        const entry = pathBody(enemy);
+        entry.enemy = enemy;
+        return entry;
+      });
+      const held = bodies.find(entry => entry.enemy === target) || body;
+      for (let stepIndex = 0; stepIndex < steps; stepIndex++) {
+        stepPathFrost(bodies, fields, dt);
+        for (const entry of bodies) advancePath(entry, dt);
+      }
+      return held;
+    }
+    for (let stepIndex = 0; stepIndex < steps; stepIndex++) {
+      pulsePathFrost(body, fields, dt);
+      advancePath(body, dt);
+    }
+    return body;
+  }
+  function advancePath(body, dt) {
+    body.time += dt;
+    const pace = body.breach === true ? 1.85 : body.diving === 'windup' ? .35 : 1;
+    body.y += body.speed * pace * body.chill * dt;
+    if (body.type === 'lancer') {
+      if (!body.diving && body.y > LANCER_DIVE_Y) { body.diving = 'windup'; body.telegraph = LANCER_WINDUP; }
+      if (body.diving === 'windup') {
+        body.telegraph -= dt;
+        if (body.telegraph <= 0) { body.diving = true; body.telegraph = 0; }
+      } else if (body.diving === true) {
+        const dir = Math.sign(state.pilot.x - body.originX) || 0;
+        body.originX = clamp(body.originX + dir * 110 * body.chill * dt, body.radius, W - body.radius);
+      }
+    }
+    if (body.type === 'tank' && !body.breach && body.y > TANK_BREACH_Y) { body.breach = 'windup'; body.telegraph = TANK_WINDUP; }
+    if (body.breach === 'windup') {
+      body.telegraph -= dt;
+      if (body.telegraph <= 0) { body.breach = true; body.telegraph = 0; }
+    }
+  }
+  // Collision rebound is damped every frame, and a siege hull drops any downward rebound.
+  // Lead that decaying path so a Gravity volley meets the body instead of the launch speed.
+  function collisionLead(target, flightTime) {
+    if (!(flightTime > 0) || !target) return { x: 0, y: 0 };
+    const vx0 = target.vx || 0, vy0 = target.vy || 0;
+    if (!vx0 && !vy0) return { x: 0, y: 0 };
+    const gravityOn = rank('gravity') > 0 || rank('singularity') > 0;
+    if (!gravityOn) return { x: vx0 * flightTime, y: vy0 * flightTime };
+    let vx = vx0, vy = vy0, x = 0, y = 0;
+    let originX = target.originX;
+    const steps = Math.max(1, Math.ceil(flightTime * 60));
+    const dt = flightTime / steps;
+    const damping = Math.exp(-COLLISION_DAMPING * dt);
+    const siege = leakIsSiege(target);
+    for (let stepIndex = 0; stepIndex < steps; stepIndex++) {
+      vx = clamp(vx * damping, -COLLISION_MAX_SPEED, COLLISION_MAX_SPEED);
+      vy = clamp(vy * damping, -COLLISION_MAX_SPEED, COLLISION_MAX_SPEED);
+      if (siege && vy > 0) vy = 0;
+      // The live lane stops a rebound at the portrait edge. The lead does the same.
+      const nextX = clamp(originX + vx * dt, target.radius, W - target.radius);
+      x += nextX - originX;
+      originX = nextX;
+      y += vy * dt;
+    }
+    return { x, y };
+  }
+  // Leftover rebound moves the lane after the walk. Magnets read that shifted pile, and a
+  // siege hull still drops any downward rebound.
+  function reboundPath(body, dt) {
+    let vx = body.vx || 0, vy = body.vy || 0;
+    if (!vx && !vy) return;
+    const damping = Math.exp(-COLLISION_DAMPING * dt);
+    vx = clamp(vx * damping, -COLLISION_MAX_SPEED, COLLISION_MAX_SPEED);
+    vy = clamp(vy * damping, -COLLISION_MAX_SPEED, COLLISION_MAX_SPEED);
+    if (leakIsSiege(body.enemy || body) && vy > 0) vy = 0;
+    body.vx = vx; body.vy = vy;
+    body.originX = clamp(body.originX + vx * dt, body.radius, W - body.radius);
+    body.y += vy * dt;
+  }
+  // Overlapping Gravity bodies separate by mass while a round is in the air. A charged
+  // squeeze also writes a fresh rebound. Damage stays on the live pile.
+  function separatePath(bodies, dt) {
+    const approach = 1 - Math.exp(-COLLISION_STIFFNESS * dt);
+    const point = body => {
+      // The live collision pass reads the x from the start of the frame, not the lane a
+      // haul just wrote. Y has already moved with that haul.
+      if (body.heldX != null) return { x: body.heldX, y: body.y };
+      const sway = swayOf(body.enemy || body);
+      const weave = body.diving === true ? 0 : Math.sin((body.time || 0) * sway.rate) * sway.amp;
+      return { x: clamp(body.originX + weave, body.radius, W - body.radius), y: body.y };
+    };
+    for (let i = 0; i < bodies.length; i++) {
+      const a = bodies[i];
+      for (let j = i + 1; j < bodies.length; j++) {
+        const b = bodies[j];
+        const from = point(a), to = point(b);
+        const dx = to.x - from.x, dy = to.y - from.y, span = Math.hypot(dx, dy);
+        const minDist = a.radius + b.radius;
+        if (span > minDist) continue;
+        const nx = span < 1e-6 ? ((i + j) & 1 ? 1 : -1) : dx / span;
+        const ny = span < 1e-6 ? 0 : dy / span;
+        const overlap = minDist - span;
+        const ma = a.radius * a.radius, mb = b.radius * b.radius, total = ma + mb;
+        const siegeA = a.enemy || a, siegeB = b.enemy || b;
+        if (overlap > COLLISION_SLOP) {
+          const correction = Math.min(overlap - COLLISION_SLOP, 8) * approach;
+          a.originX = clamp(a.originX - nx * correction * (mb / total), a.radius, W - a.radius);
+          b.originX = clamp(b.originX + nx * correction * (ma / total), b.radius, W - b.radius);
+          const aY = a.y - ny * correction * (mb / total);
+          const bY = b.y + ny * correction * (ma / total);
+          a.y = leakIsSiege(siegeA) ? Math.min(a.y, aY) : aY;
+          b.y = leakIsSiege(siegeB) ? Math.min(b.y, bY) : bY;
+        }
+        const strength = Math.max(a.charge || 0, b.charge || 0);
+        if (strength <= 0) continue;
+        const scale = .55 + .45 * (strength / GRAVITY_MAX);
+        const push = Math.min(overlap, 6) * COLLISION_BOUNCE * scale;
+        a.vx = (a.vx || 0) - nx * push * (mb / total); a.vy = (a.vy || 0) - ny * push * (mb / total);
+        b.vx = (b.vx || 0) + nx * push * (ma / total); b.vy = (b.vy || 0) + ny * push * (ma / total);
+        if (leakIsSiege(siegeA) && a.vy > 0) a.vy = 0;
+        if (leakIsSiege(siegeB) && b.vy > 0) b.vy = 0;
+      }
+    }
+  }
+  // A live well hauls the pile and saturates any hull in its core, so that hull is already
+  // a magnet on the same step. Life ticks down before the pull, matching the live well.
+  function pullPathWells(bodies, wellLives, dt, sample, trackHaul) {
+    const force = wellPullForce(), range = wellPullRange();
+    for (let i = 0; i < state.wells.length; i++) {
+      const well = state.wells[i];
+      wellLives[i] -= dt;
+      if (!(wellLives[i] > 0)) continue;
+      for (const other of bodies) {
+        const at = sample(other);
+        const dx = well.x - at.x, dy = well.y - at.y, span = Math.hypot(dx, dy);
+        if (span > range) continue;
+        if (span <= SINGULARITY_WELL_CORE) { other.charge = GRAVITY_MAX; other.timer = GRAVITY_LIFE; }
+        if (span < 1e-6) continue;
+        const haul = force * Math.sqrt(1 - span / range) * dt;
+        other.originX = clamp(other.originX + dx / span * haul, other.radius, W - other.radius);
+        const drop = dy / span * haul * .55;
+        const heldDrop = leakIsSiege(other.enemy) ? Math.min(0, drop) : drop;
+        other.y += heldDrop;
+        if (trackHaul) other.haulY += heldDrop;
+      }
+    }
+  }
+  // Magnet and well haul rewrite originX and y while a round is in the air. Sample the
+  // walking, swaying, separating, and rebounding pile during that flight, then return only
+  // the haul so walk, sway, dive steering, and leftover rebound stay on their existing lead.
+  function haulLead(target, flightTime) {
+    if (!(flightTime > 0) || !target) return { x: 0, y: 0 };
+    const magnetOn = rank('gravity') > 0 || rank('singularity') > 0;
+    const wellOn = rank('singularity') > 0 && (state.wells || []).some(well => well.life > 0);
+    if (!magnetOn && !wellOn) return { x: 0, y: 0 };
+    const steps = Math.max(1, Math.ceil(flightTime * 60));
+    const dt = flightTime / steps;
+    const bodies = state.enemies.filter(enemy => enemy.hp > 0).map(enemy => ({
+      enemy, type: enemy.type, originX: enemy.originX, y: enemy.y, time: enemy.time || 0,
+      charge: enemy.charge || 0, timer: enemy.chargeTimer || 0, diving: enemy.diving,
+      breach: enemy.breach, telegraph: enemy.telegraph || 0, speed: enemy.speed,
+      radius: enemy.radius, chill: chillSpeedFactor(enemy), haulY: 0,
+      vx: enemy.vx || 0, vy: enemy.vy || 0
+    }));
+    const held = bodies.find(body => body.enemy === target);
+    if (!held) return { x: 0, y: 0 };
+    const wellLives = (state.wells || []).map(well => well.life);
+    const startOrigin = held.originX;
+    let diveX = 0, reboundY = 0;
+    for (let stepIndex = 0; stepIndex < steps; stepIndex++) {
+      // Live wells, magnets, and collisions run before the walk. The predicted pile
+      // follows that order so a haul reads the spacing the frame actually uses.
+      // Those passes still read the swayed x from the start of the frame.
+      holdPathFrame(bodies);
+      const sample = framePoint;
+      if (wellOn) pullPathWells(bodies, wellLives, dt, sample, true);
+      if (magnetOn) {
+        const pullForce = gravityPullForce(), pullRange = gravityPullRange();
+        for (const puller of bodies) {
+          if (!(puller.charge > 0)) continue;
+          const from = sample(puller);
+          const speed = pullForce * (0.55 + 0.45 * (puller.charge / GRAVITY_MAX));
+          for (const other of bodies) {
+            if (other === puller) continue;
+            const at = sample(other);
+            const dx = from.x - at.x, dy = from.y - at.y, span = Math.hypot(dx, dy);
+            if (span > pullRange || span < 1e-6) continue;
+            const grip = Math.min(1, (puller.radius * puller.radius) / (other.radius * other.radius));
+            const haul = speed * Math.sqrt(1 - span / pullRange) * dt * grip;
+            other.originX = clamp(other.originX + dx / span * haul, other.radius, W - other.radius);
+            const drop = dy / span * haul * .55;
+            const heldDrop = leakIsSiege(other.enemy) ? Math.min(0, drop) : drop;
+            other.y += heldDrop;
+            other.haulY += heldDrop;
+          }
+        }
+      }
+      for (const body of bodies) {
+        if (!(body.charge > 0)) continue;
+        body.timer -= dt;
+        if (body.timer <= 0) { body.charge = 0; body.timer = 0; }
+      }
+      const beforeSeparate = held.y;
+      separatePath(bodies, dt);
+      held.haulY += held.y - beforeSeparate;
+      for (const body of bodies) {
+        const before = body.originX;
+        advancePath(body, dt);
+        if (body === held) diveX += body.originX - before;
+      }
+      for (const body of bodies) {
+        const beforeY = body.y;
+        reboundPath(body, dt);
+        if (body === held) reboundY += body.y - beforeY;
+      }
+    }
+    // Dive steering is applied above so magnet distances stay honest, then removed from
+    // the returned haul because the path lead already adds that steer on its own.
+    // The opening rebound is already on the lead. A squeeze during the flight writes a
+    // fresh rebound, and that later travel stays in the haul.
+    const opening = collisionLead(target, flightTime);
+    return { x: held.originX - startOrigin - diveX - opening.x, y: held.haulY + reboundY - opening.y };
+  }
   // Shared projectile constructor. The weapon id decides what contact means in
   // applyBulletHit(); passives decide shape and side effects.
+  function leadPoint(target, flightTime) {
+    const sway = swayOf(target);
+    const path = predictPath(target, flightTime);
+    let originX = path.originX;
+    const rebound = collisionLead(target, flightTime);
+    originX = clamp(originX + rebound.x, target.radius, W - target.radius);
+    const haul = haulLead(target, flightTime);
+    originX = clamp(originX + haul.x, target.radius, W - target.radius);
+    const weave = path.diving === true ? 0 : Math.sin(((target.time || 0) + flightTime) * sway.rate) * sway.amp;
+    return {
+      // Sway can reach past a lane parked on the edge. Keep the aimed point on the portrait.
+      x: clamp(originX + weave + (target.driftX || 0), target.radius, W - target.radius),
+      // A hull that will leak during the flight is last hittable on the outpost line.
+      y: Math.min(BASE_LINE, path.y + rebound.y + haul.y)
+    };
+  }
+  // Flight time is the trip to the predicted point, not to the hull's current position.
+  // A closing or diving hull changes that trip while the round is in the air.
+  function interceptTime(target) {
+    if (!target) return 0;
+    const pilot = state.pilot;
+    let flight = distance(pilot, target) / 560;
+    for (let i = 0; i < 4; i++) {
+      const lead = leadPoint(target, flight);
+      const angle = Math.atan2(lead.y - pilot.y, lead.x - pilot.x);
+      const muzzle = { x: pilot.x + Math.cos(angle) * MUZZLE_REACH, y: pilot.y + Math.sin(angle) * MUZZLE_REACH };
+      const next = distance(muzzle, lead) / 560;
+      if (Math.abs(next - flight) < 1e-4) return next;
+      flight = next;
+    }
+    return flight;
+  }
+  // Burst rings mark where a bullet volley will land, not the hull's live position.
+  function aimLeadPoint(target) {
+    if (!target) return null;
+    return leadPoint(target, interceptTime(target));
+  }
+  // Side barrels leave beside the centre muzzle and fan off the lead. Mark where those
+  // rounds are after the centre flight, so a wide volley is not read as one landing point.
+  function fanPoints(target) {
+    if (!target || !state.weaponId) return [];
+    const id = activeWeaponId();
+    if (!isBulletWeapon(id)) return [];
+    const parallel = shotPattern(id).parallel;
+    if (parallel < 2) return [];
+    const pilot = state.pilot;
+    const flight = interceptTime(target);
+    const lead = leadPoint(target, flight);
+    const angle = Math.atan2(lead.y - pilot.y, lead.x - pilot.x);
+    const points = [];
+    for (let barrel = 0; barrel < parallel; barrel++) {
+      const lane = barrel - (parallel - 1) / 2;
+      if (Math.abs(lane) < 1e-9) continue;
+      const offset = lane * 8;
+      const launch = angle + lane * .03;
+      const startX = pilot.x + Math.cos(angle) * MUZZLE_REACH - Math.sin(angle) * offset;
+      const startY = pilot.y + Math.sin(angle) * MUZZLE_REACH + Math.cos(angle) * offset;
+      points.push({
+        x: startX + Math.cos(launch) * 560 * flight,
+        y: startY + Math.sin(launch) * 560 * flight
+      });
+    }
+    return points;
+  }
   function fireRounds(target, options) {
     const pilot = state.pilot, speed = 560;
-    const flightTime = distance(pilot, target) / speed;
-    const predicted = { x: target.x, y: target.y + target.speed * flightTime };
+    const flightTime = interceptTime(target);
+    // Lead the hull's live path: crawl and breach on Y, sway and dive steering on X,
+    // including a breach or dive that starts while the round is in the air, plus damped
+    // collision rebound, separation, and magnet or well haul along the walking, rebounding pile.
+    // The predicted point stays on the lane up to the outpost line.
+    const predicted = leadPoint(target, flightTime);
     const angle = Math.atan2(predicted.y - pilot.y, predicted.x - pilot.x);
     pilot.angle = angle;
     const parallel = options.parallel || 1;
@@ -1960,8 +2673,8 @@
       const lane = barrel - (parallel - 1) / 2;
       const offset = lane * 8;
       const launch = angle + lane * .03;
-      state.bullets.push({ x: pilot.x + Math.cos(angle) * 18 - Math.sin(angle) * offset,
-        y: pilot.y + Math.sin(angle) * 18 + Math.cos(angle) * offset,
+      state.bullets.push({ x: pilot.x + Math.cos(angle) * MUZZLE_REACH - Math.sin(angle) * offset,
+        y: pilot.y + Math.sin(angle) * MUZZLE_REACH + Math.cos(angle) * offset,
         vx: Math.cos(launch) * speed, vy: Math.sin(launch) * speed,
         weaponId: options.weaponId, damage: options.damage || 0, splash: options.splash || 0,
         stacks: options.stacks || 0, charges: options.charges || 0,
@@ -1998,7 +2711,7 @@
       && (id === 'blaster' || id === 'rad' || id === 'meltdown');
   }
   function fireVolley(target, parallel) {
-    fireRounds(target, { weaponId: 'blaster', parallel, damage: weaponDamage(),
+    fireRounds(target, { weaponId: 'blaster', parallel, damage: blasterDamage(),
       splash: volatileSplashRadius(),
       pierce: rank('pierce'), color: '#9cfff1', radius: rank('blast') ? 4 : 3 });
   }
@@ -2045,6 +2758,24 @@
   function oldestChargeNow(mine) {
     return !!(mine && state.mines.length >= mineCap() && state.mines[0] === mine);
   }
+  // Subs land a fixed step from the parent, on the diagonals. A stopped cluster charge
+  // can show those points before the blast, because the scatter does not roll.
+  function clusterScatter(mine) {
+    if (!mine || mine.sub || rank('cluster') <= 0) return [];
+    const spots = [];
+    for (let i = 0; i < CLUSTER_SUBS; i++) {
+      const angle = i * Math.PI * 2 / CLUSTER_SUBS + Math.PI / 4;
+      spots.push({
+        x: mine.x + Math.cos(angle) * CLUSTER_SCATTER,
+        y: mine.y + Math.sin(angle) * CLUSTER_SCATTER
+      });
+    }
+    return spots;
+  }
+  // Subs inherit the parent's resolved blast, so the coming scatter already has a radius.
+  function comingClusterRadius(mine) {
+    return mineBlastRadius(mine) * CLUSTER_RADIUS_FRACTION;
+  }
   const mineFuse = () => rank('pierce') > 0 ? MINE_FUSE_BASE + rank('pierce') * MINE_FUSE_PER_RANK : 0;
   function fuseNow(mine) {
     const rolling = !!(mine && Math.hypot(mine.vx || 0, mine.vy || 0) > 1e-6);
@@ -2053,6 +2784,202 @@
   function armedBlastNow(mine) {
     const rolling = !!(mine && Math.hypot(mine.vx || 0, mine.vy || 0) > 1e-6);
     return !!(mine && !rolling && mine.arm <= 0);
+  }
+  // A stopped charge is still arming, and the blast it will open is already fixed.
+  function armingBlastNow(mine) {
+    const rolling = !!(mine && Math.hypot(mine.vx || 0, mine.vy || 0) > 1e-6);
+    return !!(mine && !rolling && mine.arm > 0);
+  }
+  // Blast and fuse catch a hull by its edge. An arming charge catches the same blast
+  // it will open once the arm delay ends.
+  function mineCatchNow(enemy) {
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0)) return false;
+    return (state.mines || []).some(mine => {
+      const reach = fuseNow(mine) ? mineBlastRadius(mine) + mineFuse()
+        : (armedBlastNow(mine) || armingBlastNow(mine)) ? mineBlastRadius(mine) : 0;
+      return reach > 0 && distance(enemy, mine) < reach + enemy.radius;
+    }) || comingMineCatchNow(enemy);
+  }
+  // The blast a fresh charge will open, including Volatile's wider burst.
+  function comingMineRadius() {
+    return mineRadius() + (rank('blast') > 0 ? MINE_VOLATILE_RADIUS * rank('blast') : 0);
+  }
+  // The next rear drop catches a hull by its edge once that charge stops and arms.
+  function comingMineCatchNow(enemy) {
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0 && mineDropNow())) return false;
+    const reach = comingMineRadius();
+    if (nextMineDrops().some(drop => distance(enemy, mineRest(drop)) < reach + enemy.radius)) return true;
+    // A rolling charge arms where it stops, and that coming blast catches a hull by its edge.
+    return (state.mines || []).some(mine => {
+      const rolling = Math.hypot(mine.vx || 0, mine.vy || 0) > 1e-6;
+      return rolling && distance(enemy, mineRest(mine)) < mineBlastRadius(mine) + enemy.radius;
+    });
+  }
+  // A burn patch catches a hull by its edge.
+  function burnCatchNow(enemy) {
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0)) return false;
+    return (state.burns || []).some(burn => burn.life > 0 && distance(enemy, burn) < burn.radius + enemy.radius);
+  }
+  // A frost field chills a hull by its edge.
+  function zeroCatchNow(enemy) {
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0 && rank('absolute') > 0)) return false;
+    return (state.zeros || []).some(zero => zero.life > 0 && distance(enemy, zero) <= zero.radius + enemy.radius);
+  }
+  // The next Cryo hit on the aimed hull plants a frost field if that hit starts the crawl.
+  function comingZeroAt() {
+    const id = state.weaponId ? activeWeaponId() : null;
+    if (!(state.phase === 'combat' && rank('absolute') > 0 && (id === 'cryo' || id === 'absolute'))) return null;
+    if ((state.zeros || []).length >= ZERO_CAP) return null;
+    const target = weaponTarget();
+    if (!target || target.hp <= 0 || target.frozen || target.y < 0) return null;
+    const kept = 1 - cryoSlowPerStack(target);
+    const stacks = (target.cryoStacks || 0) + cryoStacksPerHit();
+    const chill = 1 - Math.pow(kept, stacks);
+    if (target.speed * (1 - chill) > CRYO_FREEZE_SPEED) return null;
+    return aimLeadPoint(target);
+  }
+  // A coming frost field chills a hull by its edge, same as a live field.
+  function comingZeroCatchNow(enemy) {
+    const at = comingZeroAt();
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0 && at)) return false;
+    return distance(enemy, at) <= ZERO_RADIUS + enemy.radius;
+  }
+  // A Meltdown death vents onto a nearby hull by that hull's edge.
+  function ventCatchNow(enemy) {
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0 && rank('meltdown') > 0)) return false;
+    return (state.enemies || []).some(host => host !== enemy && meltdownVentNow(host)
+      && distance(enemy, host) < MELTDOWN_SPREAD + enemy.radius);
+  }
+  // A collapse implosion crushes a hull by its edge.
+  function wellCatchNow(enemy) {
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0 && rank('singularity') > 0)) return false;
+    const coming = comingWellAt();
+    return (state.wells || []).some(well => well.life > 0 && distance(enemy, well) <= well.radius + enemy.radius)
+      || !!(coming && distance(enemy, coming) <= SINGULARITY_WELL_RADIUS + enemy.radius);
+  }
+  // The well core charges a hull by its centre, matching the drawn core.
+  function wellCoreCatchNow(enemy) {
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0 && rank('singularity') > 0)) return false;
+    const coming = comingWellAt();
+    return (state.wells || []).some(well => well.life > 0 && distance(enemy, well) <= SINGULARITY_WELL_CORE)
+      || !!(coming && distance(enemy, coming) <= SINGULARITY_WELL_CORE);
+  }
+  // The next Singularity volley opens a well on the lead when the strip reads NEXT.
+  function comingWellAt() {
+    if (!(state.phase === 'combat' && rank('singularity') > 0)) return null;
+    const weapon = (state.weapons || []).find(entry => entry.id === 'singularity');
+    if (!weapon) return null;
+    const left = SINGULARITY_WELL_EVERY - ((weapon.volleys || 0) % SINGULARITY_WELL_EVERY);
+    if (left !== 1) return null;
+    const target = weaponTarget();
+    if (!target) return null;
+    return aimLeadPoint(target);
+  }
+  // A belt rock grinds a hull by its edge.
+  function beltCatchNow(enemy) {
+    const id = state.weaponId ? activeWeaponId() : null;
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0 && (id === 'orbit' || id === 'twin'))) return false;
+    const weapon = state.weapons[0];
+    if (!weapon) return false;
+    return orbitRockPositions(weapon).some(rock => Math.hypot(enemy.x - rock.x, enemy.y - rock.y) <= ORBIT_ROCK_RADIUS + enemy.radius);
+  }
+  // A Volatile rock splash catches a nearby hull by its edge. The hull a rock is grinding
+  // takes that contact instead of the same rock's splash.
+  function beltSplashCatchNow(enemy) {
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0 && orbitSplashNow())) return false;
+    const weapon = state.weapons[0];
+    if (!weapon) return false;
+    const splash = orbitSplashRadius();
+    return orbitRockPositions(weapon).some(rock => {
+      const reach = Math.hypot(enemy.x - rock.x, enemy.y - rock.y);
+      if (reach <= ORBIT_ROCK_RADIUS + enemy.radius) return false;
+      return reach <= splash + enemy.radius;
+    });
+  }
+  // The Arc beam catches a hull by its edge.
+  function arcCatchNow(enemy) {
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0 && arcCorridorNow())) return false;
+    const target = weaponTarget();
+    if (!target) return false;
+    const pilot = state.pilot;
+    const angle = Math.atan2(target.y - pilot.y, target.x - pilot.x);
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const dx = enemy.x - pilot.x, dy = enemy.y - pilot.y;
+    const along = dx * cos + dy * sin;
+    if (along < -enemy.radius || along > ARC_RANGE) return false;
+    return Math.abs(-dx * sin + dy * cos) <= ARC_HALF_WIDTH + enemy.radius;
+  }
+  // A Gravity crush hits both hulls once they overlap and at least one is charged.
+  function crushCatchNow(enemy) {
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0 && (rank('gravity') > 0 || rank('singularity') > 0))) return false;
+    return (state.enemies || []).some(other => other !== enemy && other.hp > 0 && other.y >= 0
+      && (chargedNow(enemy) || chargedNow(other))
+      && distance(enemy, other) <= enemy.radius + other.radius);
+  }
+  // A splash catches a nearby hull by its edge. Aimed splashes land on the lead;
+  // a live splash round splashes from the hull it is already touching.
+  function splashCatchNow(enemy) {
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0)) return false;
+    const target = weaponTarget();
+    if (target && enemy !== target) {
+      const splash = cryoBurstNow() ? cryoSplashRadius()
+        : gravityBurstNow() ? gravitySplashRadius()
+        : volatileBurstNow() ? volatileSplashRadius() : 0;
+      const burstAt = isBulletWeapon(activeWeaponId()) ? aimLeadPoint(target) : target;
+      if (splash > 0 && burstAt && distance(enemy, burstAt) < splash + enemy.radius) return true;
+      // Side rounds splash where they land, off the centre lead.
+      if (splash > 0 && fanPoints(target).some(fan => distance(enemy, fan) < splash + enemy.radius)) return true;
+    }
+    return (state.bullets || []).some(bullet => bullet && !bullet.enemy && bullet.splash > 0 && bullet.life > 0
+      && (state.enemies || []).some(struck => struck !== enemy && struck.hp > 0
+        && !(bullet.hitEnemies && bullet.hitEnemies.has(struck))
+        && distance(bullet, struck) < struck.radius + bullet.radius
+        && distance(enemy, struck) < bullet.splash + enemy.radius));
+  }
+  // A radiated hull that will die before it reaches the outpost is already finished.
+  function radFinishNow(enemy) {
+    const id = state.weaponId ? activeWeaponId() : null;
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0 && (enemy.rad || 0) > 0 && (id === 'rad' || id === 'meltdown'))) return false;
+    const pick = radRisk(enemy);
+    return pick.die < pick.reach;
+  }
+  // The next Cryo hit shatters a frozen hull once two stacks close the gap.
+  function shatterSoonNow(enemy) {
+    const id = state.weaponId ? activeWeaponId() : null;
+    if (!(enemy && enemy.hp > 0 && enemy.frozen && (id === 'cryo' || id === 'absolute'))) return false;
+    return cryoStacksRemaining(enemy) <= cryoStacksPerHit();
+  }
+  // Stacks a live field still owes: pulses that fire while life remains, then the burst.
+  function zeroStacksLeft(zero) {
+    if (!(zero && zero.life > 0)) return 0;
+    let stacks = ZERO_BURST_STACKS;
+    // A pulse fires when its clock is still shorter than the life left.
+    let fire = Math.max(0, zero.clock || 0);
+    for (let step = 0; step < 16 && fire < zero.life; step++) {
+      stacks += ZERO_PULSE_STACKS;
+      fire += ZERO_PULSE;
+    }
+    return stacks;
+  }
+  // A frost field shatters a frozen hull that stays inside for the stacks it still owes.
+  // The coming field owes a full life of pulses and the burst.
+  function zeroFinishNow(enemy) {
+    if (!(enemy && enemy.hp > 0 && enemy.frozen && enemy.y >= 0 && rank('absolute') > 0)) return false;
+    const remaining = cryoStacksRemaining(enemy);
+    if ((state.zeros || []).some(zero => zero.life > 0
+      && distance(enemy, zero) <= zero.radius + enemy.radius
+      && remaining <= zeroStacksLeft(zero))) return true;
+    const at = comingZeroAt();
+    if (!at) return false;
+    return distance(enemy, at) <= ZERO_RADIUS + enemy.radius
+      && remaining <= zeroStacksLeft({ life: ZERO_LIFE, clock: ZERO_PULSE });
+  }
+  // A live round catches a hull by its edge.
+  function roundCatchNow(enemy) {
+    if (!(enemy && enemy.hp > 0 && enemy.y >= 0)) return false;
+    return (state.bullets || []).some(bullet => !bullet.enemy && bullet.life > 0
+      && !(bullet.hitEnemies && bullet.hitEnemies.has(enemy))
+      && distance(bullet, enemy) < enemy.radius + bullet.radius);
   }
   // Sub-charges carry their radius baked from the parent's resolved blast, so Volatile is
   // applied exactly once (at the parent) instead of being added again per sub.
@@ -2083,9 +3010,9 @@
     if (!mine.sub && rank('cluster') > 0) {
       for (let i = 0; i < CLUSTER_SUBS; i++) {
         const angle = i * Math.PI * 2 / CLUSTER_SUBS + Math.PI / 4;
-        dropMine({ x: mine.x + Math.cos(angle) * 34, y: mine.y + Math.sin(angle) * 34,
+        dropMine({ x: mine.x + Math.cos(angle) * CLUSTER_SCATTER, y: mine.y + Math.sin(angle) * CLUSTER_SCATTER,
           vx: 0, vy: 0, radius: blast * CLUSTER_RADIUS_FRACTION,
-          damage: mine.damage * CLUSTER_DAMAGE_FRACTION, arm: .2, sub: true, cluster: true });
+          damage: mine.damage * CLUSTER_DAMAGE_FRACTION, arm: CLUSTER_ARM, sub: true, cluster: true });
       }
     }
     mineBlastSound(mine);
@@ -2145,7 +3072,7 @@
       }
       if (vented) state.effects.push({ x: enemy.x, y: enemy.y, radius: MELTDOWN_SPREAD, life: .4, meltdown: true });
     }
-    state.score += enemy.xp * 20; state.kills++; gainXP(enemy.xp);
+    state.score += killScore(enemy); state.kills++; gainXP(enemy.xp);
     burst(enemy.x, enemy.y, enemy.color, enemy.type === 'boss' ? 50 : 12);
     state.effects.push({ x: enemy.x, y: enemy.y, life: .8, xp: enemy.xp });
     if (enemy.type === 'splitter') {
@@ -2437,16 +3364,28 @@
     if (boostedTime > 0 && !state.overdrive) updateUI();
     if (weapon) {
       weapon.cooldown = Math.max(0, weapon.cooldown - weaponDt);
-      weapon.pendingBursts.forEach(volley => { volley.delay -= weaponDt; });
-      while (weapon.pendingBursts.length && weapon.pendingBursts[0].delay <= 1e-9) {
-        const volley = weapon.pendingBursts.shift(), burstTarget = weaponTarget();
-        if (!burstTarget) continue;
-        weaponVolley(weapon.id, burstTarget, volley.parallel);
+      const autoFireOn = $('auto-fire').checked || keys.has('Space') || manualHold;
+      // Hold to fire owns the whole volley. Releasing Space drops the later bursts.
+      if (!autoFireOn) weapon.pendingBursts.length = 0;
+      else {
+        weapon.pendingBursts.forEach(volley => { volley.delay -= weaponDt; });
+        while (weapon.pendingBursts.length && weapon.pendingBursts[0].delay <= 1e-9) {
+          const volley = weapon.pendingBursts.shift(), burstTarget = weaponTarget();
+          if (!burstTarget) continue;
+          weaponVolley(weapon.id, burstTarget, volley.parallel);
+        }
       }
       if (weapon.id === 'orbit' || weapon.id === 'twin') weapon.phase = (weapon.phase || 0) + weaponDt * orbitSpin();
       // Area weapons ignore aim; the reticle and facing only move for aimed weapons.
-      if (target && weaponAims(weapon.id)) pilot.angle = Math.atan2(target.y - pilot.y, target.x - pilot.x);
-      const autoFireOn = $('auto-fire').checked || keys.has('Space') || manualHold;
+      // Bullet weapons face the lead point so the barrel shows where the volley will land.
+      // Mines face that same lead, because the rear drop follows facing. The Arc laser
+      // keeps the live hull, because the beam hits on the frame it fires.
+      if (target && weaponAims(weapon.id)) {
+        if (isBulletWeapon(weapon.id) || weapon.id === 'mines' || weapon.id === 'cluster') {
+          const lead = aimLeadPoint(target);
+          pilot.angle = Math.atan2(lead.y - pilot.y, lead.x - pilot.x);
+        } else pilot.angle = Math.atan2(target.y - pilot.y, target.x - pilot.x);
+      }
       if (autoFireOn) upgradeData(weapon.id).fire(weapon, target);
     }
     // Ground hazards: charges roll, arm, and detonate; Volatile burn patches tick alongside.
@@ -2471,9 +3410,15 @@
           const dx = puller.x - other.x, dy = puller.y - other.y, span = Math.hypot(dx, dy);
           if (span > pullRange || span < 1e-6) continue;
           // Sqrt falloff still reaches the far side of a cluster without snapping it.
-          const step = speed * Math.sqrt(1 - span / pullRange) * dt;
-          other.originX += dx / span * step;
-          other.y += dy / span * step * .55;
+          // Mass matches the collision pass: a light charged hull cannot drag a siege
+          // carrier toward the base, while a charged carrier still gathers trash.
+          const grip = Math.min(1, (puller.radius * puller.radius) / (other.radius * other.radius));
+          const step = speed * Math.sqrt(1 - span / pullRange) * dt * grip;
+          other.originX = clamp(other.originX + dx / span * step, other.radius, W - other.radius);
+          // A magnet still gathers trash. A siege hull keeps its lane when the charged
+          // hull sits below it, matching the well and collision hold.
+          const haul = dy / span * step * .55;
+          other.y += leakIsSiege(other) ? Math.min(0, haul) : haul;
         }
       }
     }
@@ -2508,7 +3453,7 @@
       if (enemy.vx) enemy.originX = clamp(enemy.originX + enemy.vx * dt, enemy.radius, W - enemy.radius);
       if (enemy.vy) enemy.y += enemy.vy * dt;
       if (enemy.type === 'lancer') {
-        if (!enemy.diving && enemy.y > LANCER_DIVE_Y) { enemy.diving = 'windup'; enemy.telegraph = .42; }
+        if (!enemy.diving && enemy.y > LANCER_DIVE_Y) { enemy.diving = 'windup'; enemy.telegraph = LANCER_WINDUP; }
         if (enemy.diving === 'windup') {
           enemy.telegraph -= dt;
           if (enemy.telegraph <= 0) { enemy.diving = true; enemy.telegraph = 0; }
@@ -2517,14 +3462,16 @@
           enemy.originX = clamp(enemy.originX + dir * 110 * chillSpeedFactor(enemy) * dt, enemy.radius, W - enemy.radius);
         }
       }
-      if (enemy.type === 'tank' && !enemy.breach && enemy.y > TANK_BREACH_Y) { enemy.breach = 'windup'; enemy.telegraph = .5; }
+      if (enemy.type === 'tank' && !enemy.breach && enemy.y > TANK_BREACH_Y) { enemy.breach = 'windup'; enemy.telegraph = TANK_WINDUP; }
       if (enemy.breach === 'windup') {
         enemy.telegraph -= dt;
         if (enemy.telegraph <= 0) { enemy.breach = true; enemy.telegraph = 0; }
       }
       const sway = swayOf(enemy);
       const weave = enemy.diving === true ? 0 : Math.sin(enemy.time * sway.rate) * sway.amp;
-      enemy.x = enemy.originX + weave + (enemy.driftX || 0);
+      // Origin can sit on the lane edge after a pull or rebound. Sway still has to keep
+      // the hull on the portrait, or the body leaves the field while its lane stays inside.
+      enemy.x = clamp(enemy.originX + weave + (enemy.driftX || 0), enemy.radius, W - enemy.radius);
       enemy.y += (enemy.driftY || 0) * dt;
       enemy.driftX = (enemy.driftX || 0) * .94;
       enemy.driftY = (enemy.driftY || 0) * .94;
@@ -2532,21 +3479,21 @@
         updateBoss(enemy, pilot, dt);
         if (state.phase !== 'combat') return;
       }
-      if (distance(enemy, pilot) < enemy.radius + 15 && pilot.hitTimer <= 0) {
-        pilot.hitTimer = 1; damageBase(3, 'contact', enemy);
+      if (distance(enemy, pilot) < enemy.radius + PILOT_CONTACT_RADIUS && pilot.hitTimer <= 0) {
+        pilot.hitTimer = 1; pilot.hitWindow = 1; damageBase(3, 'contact', enemy);
         if (state.phase !== 'combat') return;
         hit(enemy, 30); burst(pilot.x, pilot.y, '#65e5dd', 12);
       }
       if (enemy.hp > 0 && enemy.y > BASE_LINE) {
-        enemy.hp = 0; damageBase(enemy.damage, 'leak', enemy);
+        enemy.hp = 0; damageBase(sealedLeakCost(enemy), 'leak', enemy);
         if (state.phase !== 'combat') return;
       }
     }
     for (const bullet of state.bullets) {
       bullet.x += bullet.vx * dt; bullet.y += bullet.vy * dt; bullet.life -= dt;
       if (bullet.enemy) {
-        if (distance(bullet, pilot) < bullet.radius + 13 && pilot.hitTimer <= 0) {
-          pilot.hitTimer = .6; bullet.life = 0; damageBase(bullet.damage, 'shot'); burst(pilot.x, pilot.y, '#ff687e');
+        if (distance(bullet, pilot) < bullet.radius + PILOT_HIT_RADIUS && pilot.hitTimer <= 0) {
+          pilot.hitTimer = .6; pilot.hitWindow = .6; bullet.life = 0; damageBase(bullet.damage, 'shot'); burst(pilot.x, pilot.y, '#ff687e');
           if (state.phase !== 'combat') return;
         }
         continue;
@@ -2584,6 +3531,12 @@
   function drawArmedBlast(mine) {
     // Dashed ring marks the armed blast so the charge stays readable after the arming grow.
     ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([5, 5]);
+    ctx.beginPath(); ctx.arc(mine.x, mine.y, mineBlastRadius(mine), 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  function drawArmingBlast(mine) {
+    // A lighter ring marks the blast an arming charge will open.
+    ctx.strokeStyle = '#fff6d866'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 6]);
     ctx.beginPath(); ctx.arc(mine.x, mine.y, mineBlastRadius(mine), 0, Math.PI * 2); ctx.stroke();
     ctx.setLineDash([]);
   }
@@ -2710,6 +3663,12 @@
       ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 9, 0, Math.PI * 2); ctx.stroke();
       ctx.setLineDash([]);
       ctx.beginPath(); ctx.moveTo(-6, enemy.radius + 12); ctx.lineTo(0, enemy.radius + 18); ctx.lineTo(6, enemy.radius + 12); ctx.stroke();
+      // A tank or lancer wind-up also marks the time left before the breach or dive starts.
+      const windup = enemy.breach === 'windup' ? TANK_WINDUP : enemy.diving === 'windup' ? LANCER_WINDUP : 0;
+      if (windup) {
+        const left = Math.max(0, Math.min(1, enemy.telegraph / windup));
+        ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 10 + 14 * left, 0, Math.PI * 2); ctx.stroke();
+      }
     }
     if (enemy.hp < enemy.maxHp || enemy.type === 'boss') {
       const width = enemy.type === 'boss' ? 78 : 30;
@@ -2742,6 +3701,10 @@
       if (chargeFading(enemy)) ctx.setLineDash([3, 3]);
       ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 6, 0, Math.PI * 2); ctx.stroke();
       ctx.setLineDash([]);
+      // A shrinking ring shows how much pull life the magnet still has.
+      const chargeLeft = Math.max(0, Math.min(1, (enemy.chargeTimer || 0) / GRAVITY_LIFE));
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(0, 0, (enemy.radius + 10) * chargeLeft, 0, Math.PI * 2); ctx.stroke();
       ctx.globalAlpha = 1;
       // Frozen hulls already show shatter stacks above the body, so the charge count sits below.
       ctx.fillStyle = '#c3a9ff'; ctx.font = 'bold 9px system-ui'; ctx.textAlign = 'center';
@@ -2813,6 +3776,9 @@
       ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
       ctx.beginPath(); ctx.arc(burn.x, burn.y, burn.radius, 0, Math.PI * 2); ctx.stroke();
       ctx.setLineDash([]);
+      // A shrinking ring shows how much of the patch is left.
+      const left = Math.max(0, Math.min(1, burn.life / MINE_BURN_SECONDS));
+      ctx.beginPath(); ctx.arc(burn.x, burn.y, burn.radius * left, 0, Math.PI * 2); ctx.stroke();
     }
     ctx.globalAlpha = 1;
     // A live collapse well draws as a violet ring spiralling inward, so the swallow is
@@ -2862,6 +3828,23 @@
         ctx.stroke();
       }
       ctx.globalAlpha = 1;
+      // A shrinking ring marks the next pulse, unless the field bursts first.
+      if (zero.life > zero.clock) {
+        const pulse = Math.max(0, zero.clock) / ZERO_PULSE;
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 4]);
+        ctx.beginPath(); ctx.arc(zero.x, zero.y, zero.radius * pulse, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (soonestZeroNow(zero)) {
+        // Ticks mark the field that frees the next slot when the cap is full.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(zero.x - 9, zero.y); ctx.lineTo(zero.x - 5, zero.y);
+        ctx.moveTo(zero.x + 5, zero.y); ctx.lineTo(zero.x + 9, zero.y);
+        ctx.moveTo(zero.x, zero.y - 9); ctx.lineTo(zero.x, zero.y - 5);
+        ctx.moveTo(zero.x, zero.y + 5); ctx.lineTo(zero.x, zero.y + 9);
+        ctx.stroke();
+      }
     }
     for (const mine of state.mines) {
       const rolling = Math.hypot(mine.vx || 0, mine.vy || 0) > 1e-6;
@@ -2870,6 +3853,16 @@
       if (rolling) {
         ctx.strokeStyle = '#ffcb7855'; ctx.lineWidth = 3;
         ctx.beginPath(); ctx.moveTo(mine.x - mine.vx * .06, mine.y - mine.vy * .06); ctx.lineTo(mine.x, mine.y); ctx.stroke();
+        // The charge arms only after it stops, so the rest point stays marked while it rolls.
+        const rest = mineRest(mine);
+        if (Math.hypot(rest.x - mine.x, rest.y - mine.y) > 2) {
+          ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 4]);
+          ctx.beginPath(); ctx.moveTo(mine.x, mine.y); ctx.lineTo(rest.x, rest.y); ctx.stroke();
+          ctx.beginPath(); ctx.arc(rest.x, rest.y, 8, 0, Math.PI * 2); ctx.stroke();
+          // The rolling charge marks the blast it will open where it stops.
+          ctx.beginPath(); ctx.arc(rest.x, rest.y, mineBlastRadius(mine), 0, Math.PI * 2); ctx.stroke();
+          ctx.setLineDash([]);
+        }
       }
       if (mine.sub) {
         // Sub-charges read as a different object: smaller, diamond-shaped, and hotter.
@@ -2881,8 +3874,13 @@
           ctx.fillStyle = '#ffb066'; ctx.beginPath();
           ctx.moveTo(mine.x, mine.y - 2); ctx.lineTo(mine.x + 2, mine.y);
           ctx.lineTo(mine.x, mine.y + 2); ctx.lineTo(mine.x - 2, mine.y); ctx.closePath(); ctx.fill();
+        } else if (!rolling) {
+          // The growing ring shows how far the sub-charge is through its arm delay.
+          ctx.strokeStyle = '#ff7a3d66';
+          ctx.beginPath(); ctx.arc(mine.x, mine.y, mine.radius * (1 - Math.min(1, mine.arm / CLUSTER_ARM)), 0, Math.PI * 2); ctx.stroke();
         }
         if (armedBlastNow(mine)) drawArmedBlast(mine);
+        if (armingBlastNow(mine)) drawArmingBlast(mine);
         if (fuseNow(mine)) drawMineFuse(mine);
         if (oldestChargeNow(mine)) drawOldestCharge(mine);
         continue;
@@ -2896,8 +3894,18 @@
         ctx.beginPath(); ctx.arc(mine.x, mine.y, mine.radius * (1 - Math.min(1, mine.arm / MINE_ARM)), 0, Math.PI * 2); ctx.stroke();
       }
       if (armedBlastNow(mine)) drawArmedBlast(mine);
+      if (armingBlastNow(mine)) drawArmingBlast(mine);
       if (fuseNow(mine)) drawMineFuse(mine);
       if (oldestChargeNow(mine)) drawOldestCharge(mine);
+      // A stopped cluster charge marks where the two subs will land, and the blast each will open.
+      if (!rolling && rank('cluster') > 0) {
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([2, 3]);
+        for (const spot of clusterScatter(mine)) {
+          ctx.beginPath(); ctx.arc(spot.x, spot.y, 5, 0, Math.PI * 2); ctx.stroke();
+          ctx.beginPath(); ctx.arc(spot.x, spot.y, comingClusterRadius(mine), 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.setLineDash([]);
+      }
     }
     for (const enemy of state.enemies) {
       if (enemy.hp <= 0) continue;
@@ -2916,25 +3924,143 @@
           }
         }
       }
+      if (!enemy.strike && enemy.role === 'warden' && enemy.telegraph > 0 && enemy.y > 0) {
+        // The wind-up still tracks the defender. The strike locks onto this reach when it ends.
+        const reach = WARDEN_STRIKE_RADIUS + PILOT_HIT_RADIUS;
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.arc(state.pilot.x, state.pilot.y, reach, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+        // A shrinking ring shows how much of the wind-up is left before the strike locks.
+        const left = Math.max(0, Math.min(1, 1 - enemy.telegraph / WARDEN_WINDUP));
+        ctx.beginPath(); ctx.arc(state.pilot.x, state.pilot.y, reach * left, 0, Math.PI * 2); ctx.stroke();
+      }
       if (enemy.strike) {
         const pulse = 1 - enemy.strike.life / .75;
+        // The ring is the reach that hits the defender, not the blast core alone.
+        const reach = WARDEN_STRIKE_RADIUS + PILOT_HIT_RADIUS;
         ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
-        ctx.beginPath(); ctx.arc(enemy.strike.x, enemy.strike.y, WARDEN_STRIKE_RADIUS, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(enemy.strike.x, enemy.strike.y, reach, 0, Math.PI * 2); ctx.stroke();
         ctx.setLineDash([]);
         ctx.beginPath(); ctx.moveTo(enemy.strike.x - 8, enemy.strike.y); ctx.lineTo(enemy.strike.x + 8, enemy.strike.y);
         ctx.moveTo(enemy.strike.x, enemy.strike.y - 8); ctx.lineTo(enemy.strike.x, enemy.strike.y + 8); ctx.stroke();
         ctx.globalAlpha = .2 + pulse * .35; ctx.fillStyle = '#ffd36a';
-        ctx.beginPath(); ctx.arc(enemy.strike.x, enemy.strike.y, WARDEN_STRIKE_RADIUS * pulse, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(enemy.strike.x, enemy.strike.y, reach * pulse, 0, Math.PI * 2); ctx.fill();
         ctx.globalAlpha = 1;
       }
       if (enemy.type === 'boss' && enemy.telegraph > 0 && enemy.role !== 'warden' && enemy.y > 0) {
         const angle = Math.atan2(state.pilot.y - enemy.y, state.pilot.x - enemy.x);
+        // Shots leave from below the hull. Every lane starts at that muzzle.
+        const muzzleY = enemy.y + 25;
         ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 5]);
-        ctx.beginPath(); ctx.moveTo(enemy.x, enemy.y);
-        ctx.lineTo(enemy.x + Math.cos(angle) * 220, enemy.y + Math.sin(angle) * 220); ctx.stroke();
+        for (const spread of carrierSpreads(enemy.phase)) {
+          const shot = angle + spread;
+          ctx.beginPath(); ctx.moveTo(enemy.x, muzzleY);
+          ctx.lineTo(enemy.x + Math.cos(shot) * 220, muzzleY + Math.sin(shot) * 220); ctx.stroke();
+        }
         ctx.setLineDash([]);
+        // A shrinking ring shows how much of the volley wind-up is left.
+        const windup = enemy.phase === 3 ? CARRIER_LATE_WINDUP : CARRIER_WINDUP;
+        const left = Math.max(0, Math.min(1, 1 - enemy.telegraph / windup));
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 10 + 14 * left, 0, Math.PI * 2); ctx.stroke();
       }
       drawEnemy(enemy);
+      if (contactNearNow(enemy)) {
+        // The ring is the reach that rams the defender.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 4]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + PILOT_CONTACT_RADIUS, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (mineCatchNow(enemy)) {
+        // A hull inside an armed mine's catch keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([2, 4]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 5, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (burnCatchNow(enemy)) {
+        // A hull inside a burn patch keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([5, 3]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 8, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (zeroCatchNow(enemy) || comingZeroCatchNow(enemy)) {
+        // A hull inside a frost field, or one the next crawl will open, keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([2, 5]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 11, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (ventCatchNow(enemy)) {
+        // A hull a Meltdown host will vent onto keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 14, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (wellCatchNow(enemy)) {
+        // A hull a collapse well will crush keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 17, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (wellCoreCatchNow(enemy)) {
+        // A hull a well core will charge keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([5, 2]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 47, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (crushCatchNow(enemy)) {
+        // A hull a Gravity crush is hitting keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 2]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 35, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (beltCatchNow(enemy)) {
+        // A hull a belt rock is grinding keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 3]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 20, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (beltSplashCatchNow(enemy)) {
+        // A hull a Volatile rock splash will catch keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([7, 3]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 29, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (arcCatchNow(enemy)) {
+        // A hull the Arc beam will catch keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([2, 3]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 23, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (splashCatchNow(enemy)) {
+        // A hull a splash volley will catch keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 26, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (roundCatchNow(enemy)) {
+        // A hull a live round will catch keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([1, 3]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 32, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (radFinishNow(enemy)) {
+        // A radiated hull that will die before it leaks keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 2]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 38, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (shatterSoonNow(enemy)) {
+        // A frozen hull the next Cryo hit will shatter keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([1, 2]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 41, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (zeroFinishNow(enemy)) {
+        // A frozen hull a frost field, or the coming field, will shatter keeps a ring.
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 2]);
+        ctx.beginPath(); ctx.arc(enemy.x, enemy.y, enemy.radius + 44, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
       if (leakingSoon(enemy)) {
         ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
         ctx.beginPath();
@@ -2954,22 +4080,89 @@
       const angle = Math.atan2(target.y - state.pilot.y, target.x - state.pilot.x);
       drawArcCorridor(state.pilot.x, state.pilot.y, angle, ARC_RANGE, ARC_HALF_WIDTH, .55);
     }
-    if (cryoBurstNow() && target) {
-      // Dashed burst ring shows who a frost volley will chill around the aim target.
+    const burstAt = target && isBulletWeapon(aimedId) ? aimLeadPoint(target) : target;
+    const comingZero = comingZeroAt();
+    if (comingZero) {
+      // Dashed ring marks the frost field the next crawl will plant.
       ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]);
-      ctx.beginPath(); ctx.arc(target.x, target.y, cryoSplashRadius(), 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(comingZero.x, comingZero.y, ZERO_RADIUS, 0, Math.PI * 2); ctx.stroke();
       ctx.setLineDash([]);
     }
-    if (gravityBurstNow() && target) {
-      // Dashed charge burst shows who a gravity volley will magnetize around the aim target.
+    if (cryoBurstNow() && burstAt) {
+      // Dashed burst ring shows who a frost volley will chill where the round will land.
       ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]);
-      ctx.beginPath(); ctx.arc(target.x, target.y, gravitySplashRadius(), 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(burstAt.x, burstAt.y, cryoSplashRadius(), 0, Math.PI * 2); ctx.stroke();
       ctx.setLineDash([]);
     }
-    if (volatileBurstNow() && target) {
-      // Dashed blast ring shows who a Volatile round will catch around the aim target.
+    const comingWell = comingWellAt();
+    if (comingWell) {
+      // Dashed rings mark the well the next volley will open on the lead.
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 5]);
+      ctx.beginPath(); ctx.arc(comingWell.x, comingWell.y, wellPullRange(), 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(comingWell.x, comingWell.y, SINGULARITY_WELL_RADIUS, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([2, 4]);
+      ctx.beginPath(); ctx.arc(comingWell.x, comingWell.y, SINGULARITY_WELL_CORE, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (gravityBurstNow() && burstAt) {
+      // Dashed charge burst shows who a gravity volley will magnetize where the round will land.
       ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]);
-      ctx.beginPath(); ctx.arc(target.x, target.y, volatileSplashRadius(), 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(burstAt.x, burstAt.y, gravitySplashRadius(), 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (volatileBurstNow() && burstAt) {
+      // Dashed blast ring shows who a Volatile round will catch where the round will land.
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]);
+      ctx.beginPath(); ctx.arc(burstAt.x, burstAt.y, volatileSplashRadius(), 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    const fanSplash = cryoBurstNow() ? cryoSplashRadius()
+      : gravityBurstNow() ? gravitySplashRadius()
+      : volatileBurstNow() ? volatileSplashRadius() : 0;
+    if (fanSplash > 0 && target) {
+      // Side rounds carry the same splash, drawn where those rounds land.
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]);
+      for (const fan of fanPoints(target)) {
+        ctx.beginPath(); ctx.arc(fan.x, fan.y, fanSplash, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+    if (target && state.phase === 'combat' && isBulletWeapon(aimedId)) {
+      // The centre round lands on the lead. A small mark shows that intercept even when
+      // no splash ring sits there.
+      const lead = aimLeadPoint(target);
+      if (lead) {
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([2, 3]);
+        ctx.beginPath(); ctx.arc(lead.x, lead.y, 5, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      // Side lanes fan off the lead. Small marks show where those rounds are when the centre arrives.
+      const fans = fanPoints(target);
+      if (fans.length) {
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([2, 3]);
+        for (const fan of fans) {
+          ctx.beginPath(); ctx.arc(fan.x, fan.y, 4, 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.setLineDash([]);
+      }
+    }
+    if (mineDropNow()) {
+      // Dashed marks show where the next rear drop will land, along the lead facing.
+      // A moving drop rolls first, so the mark sits where that charge will stop and arm.
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 4]);
+      for (const drop of nextMineDrops()) {
+        const rest = mineRest(drop);
+        if (Math.hypot(rest.x - drop.x, rest.y - drop.y) > 2) {
+          ctx.beginPath(); ctx.moveTo(drop.x, drop.y); ctx.lineTo(rest.x, rest.y); ctx.stroke();
+        }
+        ctx.beginPath(); ctx.arc(rest.x, rest.y, 8, 0, Math.PI * 2); ctx.stroke();
+        // The coming charge marks the blast it will open where it stops.
+        ctx.beginPath(); ctx.arc(rest.x, rest.y, comingMineRadius(), 0, Math.PI * 2); ctx.stroke();
+        // A ring outside the drop mark tightens as the next charge comes due.
+        const weapon = state.weapons[0];
+        const left = Math.max(0, Math.min(1, ((weapon && weapon.cooldown) || 0) / weapons.mines.interval));
+        ctx.beginPath(); ctx.arc(rest.x, rest.y, 8 + 10 * left, 0, Math.PI * 2); ctx.stroke();
+      }
       ctx.setLineDash([]);
     }
     for (const bullet of state.bullets) {
@@ -2980,18 +4173,52 @@
         ctx.moveTo(bullet.x, bullet.y - 7); ctx.lineTo(bullet.x + 6, bullet.y);
         ctx.lineTo(bullet.x, bullet.y + 7); ctx.lineTo(bullet.x - 6, bullet.y); ctx.closePath(); ctx.fill();
         ctx.shadowBlur = 0; ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.stroke();
+        // The dashed ring is the reach that hits the defender, wider than the diamond.
+        ctx.lineWidth = 1.5; ctx.setLineDash([3, 4]);
+        ctx.beginPath(); ctx.arc(bullet.x, bullet.y, bullet.radius + PILOT_HIT_RADIUS, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
       } else {
         ctx.beginPath(); ctx.ellipse(bullet.x, bullet.y, bullet.radius, 7, Math.atan2(bullet.vy, bullet.vx) + Math.PI / 2, 0, Math.PI * 2); ctx.fill();
+        if (bullet.pierce > 0) {
+          // One pip per hull the round can still pass through.
+          ctx.shadowBlur = 0; ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+          const side = Math.atan2(bullet.vy, bullet.vx) + Math.PI / 2;
+          for (let pip = 0; pip < bullet.pierce; pip++) {
+            const along = (pip - (bullet.pierce - 1) / 2) * 5;
+            const px = bullet.x + Math.cos(side) * 8 + Math.cos(side - Math.PI / 2) * along;
+            const py = bullet.y + Math.sin(side) * 8 + Math.sin(side - Math.PI / 2) * along;
+            ctx.beginPath(); ctx.arc(px, py, 2, 0, Math.PI * 2); ctx.stroke();
+          }
+        }
       }
     }
     ctx.shadowBlur = 0;
     const pilot = state.pilot;
+    if (contactCloseNow()) {
+      // Dashed ring marks the defender's contact body while a close hull is in ram range.
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 4]);
+      ctx.beginPath(); ctx.arc(pilot.x, pilot.y, PILOT_CONTACT_RADIUS, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    const queued = state.weapons[0] && state.weapons[0].pendingBursts;
+    if (state.phase === 'combat' && queued && queued.length) {
+      // Pips above the defender count the later bursts still waiting in this volley.
+      ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5;
+      for (let burst = 0; burst < queued.length; burst++) {
+        const px = pilot.x + (burst - (queued.length - 1) / 2) * 8;
+        ctx.beginPath(); ctx.arc(px, pilot.y - 32, 3, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
     ctx.save(); ctx.translate(pilot.x, pilot.y); ctx.rotate(pilot.angle + Math.PI / 2);
     if (guardedNow()) {
       // Dashed ring marks the invulnerable window so a blink is not the only tell.
       ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 4]);
       ctx.beginPath(); ctx.arc(0, 0, 28, 0, Math.PI * 2); ctx.stroke();
       ctx.setLineDash([]);
+      // A shrinking ring shows how much of the guard window is left.
+      const window = pilot.hitWindow > 0 ? pilot.hitWindow : pilot.hitTimer;
+      const left = Math.max(0, Math.min(1, pilot.hitTimer / window));
+      ctx.beginPath(); ctx.arc(0, 0, 28 * left, 0, Math.PI * 2); ctx.stroke();
     }
     if (pilot.hitTimer > 0 && Math.floor(elapsed * 14) % 2) ctx.globalAlpha = .45;
     ctx.fillStyle = '#65e5dd55'; ctx.beginPath(); ctx.moveTo(-6, 14); ctx.lineTo(0, 23 + Math.sin(elapsed * 35) * 4); ctx.lineTo(6, 14); ctx.fill();
@@ -3235,6 +4462,7 @@
     $('auto-fire').checked = autoFire;
     saveSettings();
     renderAutoFireUI();
+    if (state.phase === 'combat' && canvas.focus) canvas.focus({ preventScroll: true });
   }
   function tickRestartConfirm(dt) {
     if (replayArmed) {
@@ -3277,8 +4505,8 @@
       if (typeof fire.setPointerCapture === 'function' && event.pointerId != null) fire.setPointerCapture(event.pointerId);
       setManualHold(true);
     });
-    fire.addEventListener('pointerup', event => { event.preventDefault(); setManualHold(false); });
-    fire.addEventListener('pointercancel', () => setManualHold(false));
+    fire.addEventListener('pointerup', event => { event.preventDefault(); setManualHold(false); if (canvas.focus) canvas.focus({ preventScroll: true }); });
+    fire.addEventListener('pointercancel', () => { setManualHold(false); if (canvas.focus) canvas.focus({ preventScroll: true }); });
   }
   $('overlay-action').addEventListener('click', () => {
     if (paused) togglePause();
@@ -3307,7 +4535,7 @@
       return;
     }
     if (state.phase === 'upgrade') {
-      const index = ['Digit1', 'Digit2', 'Digit3'].indexOf(event.code);
+      const index = upgradeSlotFromCode(event.code);
       if (index >= 0) { event.preventDefault(); if (!event.repeat) chooseUpgrade(state.choices[index]); }
       if (event.code === 'KeyR' && !event.repeat) { event.preventDefault(); rerollChoices(); }
       if (event.code === 'Tab') {
@@ -3327,7 +4555,8 @@
       return;
     }
     if (!gameKeys.includes(event.code) || state.phase !== 'combat') return;
-    if (event.target && typeof event.target.closest === 'function' && event.target.closest('button, input, a') && !['KeyP', 'Escape'].includes(event.code)) return;
+    // Footer buttons and the volume slider keep combat movement live. A text field still owns typing.
+    if (typingText(event.target)) return;
     event.preventDefault();
     if (event.code === 'KeyP' || event.code === 'Escape') { if (!event.repeat) togglePause(); }
     else keys.add(event.code);
