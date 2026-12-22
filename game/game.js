@@ -4184,6 +4184,20 @@
             ctx.beginPath(); ctx.moveTo(markX, 2); ctx.lineTo(markX, 16); ctx.stroke();
           }
         }
+        if (enemy.type === 'howitzer') {
+          // Twin ticks mark an incoming gun so it does not read as ordinary trash.
+          ctx.beginPath();
+          ctx.moveTo(markX - 3, 16); ctx.lineTo(markX - 3, 22);
+          ctx.moveTo(markX + 3, 16); ctx.lineTo(markX + 3, 22);
+          ctx.stroke();
+        }
+        if (enemy.type === 'medic') {
+          // A plus marks an incoming medic so the restore hull is readable before it enters.
+          ctx.beginPath();
+          ctx.moveTo(markX, 16); ctx.lineTo(markX, 22);
+          ctx.moveTo(markX - 3, 19); ctx.lineTo(markX + 3, 19);
+          ctx.stroke();
+        }
       }
       if (!enemy.strike && enemy.role === 'warden' && enemy.telegraph > 0 && enemy.y > 0) {
         // The wind-up still tracks the defender. The strike locks onto this reach when it ends.

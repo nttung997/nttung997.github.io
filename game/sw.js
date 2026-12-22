@@ -1,5 +1,5 @@
 // Offline support for the Skyhold game. Static assets only; nothing dynamic.
-const CACHE = 'skyhold-v186';
+const CACHE = 'skyhold-v187';
 const ASSETS = ['./', './index.html', './game.js', './style.css', './manifest.webmanifest', './icon.svg', './icon-maskable.svg'];
 
 self.addEventListener('install', event => {

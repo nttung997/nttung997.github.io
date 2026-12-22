@@ -4127,6 +4127,23 @@ test('a howitzer fires a telegraphed shot from threat 12', () => {
   assert.match(game.element('status').textContent, /A howitzer entered the lane/);
 });
 
+test('an incoming howitzer and medic mark the top chevron', () => {
+  const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
+  state.enemies.length = 0;
+  const gun = game.spawn('howitzer');
+  gun.x = gun.originX = 200;
+  const medic = game.spawn('medic');
+  medic.x = medic.originX = 280;
+  assert.equal(game.enteringSoon(gun), true);
+  assert.equal(game.enteringSoon(medic), true);
+  game.draw();
+  const ends = game.lineEnds();
+  assert.ok(ends.some(end => Math.abs(end[0] - 197) < .01 && Math.abs(end[1] - 22) < .01), 'an incoming howitzer marks barrel ticks');
+  assert.ok(ends.some(end => Math.abs(end[0] - 203) < .01 && Math.abs(end[1] - 22) < .01), 'the second barrel tick is drawn');
+  assert.ok(ends.some(end => Math.abs(end[0] - 280) < .01 && Math.abs(end[1] - 22) < .01), 'an incoming medic marks a plus');
+  assert.ok(ends.some(end => Math.abs(end[0] - 283) < .01 && Math.abs(end[1] - 19) < .01), 'the medic plus keeps its crossbar');
+});
+
 test('draw renders specialist hulls, a warden strike, and hostile diamonds without throwing', () => {
   const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
   state.enemies.length = 0;
@@ -4779,7 +4796,7 @@ test('the offline shell refreshes stylesheet edits with the game code', () => {
   const worker = fs.readFileSync(path.join(__dirname, 'sw.js'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
   assert.match(worker, /js\|css\|webmanifest/);
-  assert.match(worker, /skyhold-v186/);
+  assert.match(worker, /skyhold-v187/);
   assert.match(css, /\.run-hud\{[^}]*flex-wrap:wrap/);
 });
 
@@ -5367,6 +5384,7 @@ test('the field manual groups play notes into scannable sections', () => {
   assert.match(html, /A winding howitzer marks the strip while no siege hull is on the field, while a farther siege hull shares the field with that howitzer, and while Rad is hunting that howitzer/);
   assert.match(html, /A live medic marks the strip while no siege hull or winding howitzer is on the field, while a farther siege hull shares the field with a restoring medic, and while Rad is hunting that medic/);
   assert.match(html, /A howitzer wind-up marks the time left before the shot/);
+  assert.match(html, /Incoming howitzers add barrel ticks; incoming medics add a plus/);
   assert.match(html, /Dampers cut contact hits/);
   assert.match(html, /Screens cut hostile shots/);
   assert.match(html, /Braces cut warden strikes/);
