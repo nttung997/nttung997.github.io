@@ -51,10 +51,13 @@
   };
   // Per-key rate limits in seconds. A mass kill or a belted field must not stack a dozen
   // voices into one frame.
-  const SFX_GAP = { shot: .04, kill: .03, hit: .09, ui: .08, shatter: .05, mine: .05, blast: .07, zero: .08, heal: .2 };
-  const SFX_KILL_PITCH = { drone: 150, runner: 220, tank: 110, lancer: 200, splitter: 130, medic: 140, howitzer: 120, shard: 240, boss: 70 };
+  const SFX_GAP = { shot: .04, kill: .03, hit: .09, ui: .08, shatter: .05, mine: .05, blast: .07, zero: .08, heal: .2, dash: .1 };
+  const SFX_KILL_PITCH = { drone: 150, runner: 220, tank: 110, lancer: 200, splitter: 130, medic: 140, howitzer: 120, mortar: 100, shard: 240, boss: 70 };
   const MEDIC_THREAT = 9, MEDIC_HEAL_RANGE = 92, MEDIC_HEAL = 10, MEDIC_HEAL_INTERVAL = 2.4, MEDIC_WINDUP = .5;
   const HOWITZER_THREAT = 12, HOWITZER_WINDUP = .55, HOWITZER_INTERVAL = 2.8, HOWITZER_SHOT_SPEED = 155, HOWITZER_SHOT_DAMAGE = 4, HOWITZER_MUZZLE = 18;
+  // Mortars join after howitzers. The wind-up tracks the defender, then the blast locks so
+  // a dash or a step out of the ring is a real dodge rather than a chase.
+  const MORTAR_THREAT = 14, MORTAR_WINDUP = .7, MORTAR_LOCK = .45, MORTAR_INTERVAL = 3.2, MORTAR_RADIUS = 42, MORTAR_DAMAGE = 5;
   // One unified weapon system. A run locks exactly one of six weapons; its rank lives in
   // state.build[weaponId] and its evolution replaces the base at max rank plus one paired
   // passive. Passives are shared by every weapon, so the level-up pool is passives plus
@@ -84,6 +87,15 @@
     braces: { name: 'Braces', icon: '⬡', max: 3, description: 'Warden strikes cost less integrity, never below 1.' }
   };
   const FIELD_SYSTEM_IDS = Object.keys(fieldSystems);
+  // The dash is a base ability, so every weapon and the daily field share it. The guard
+  // outlasts the burst slightly, so a landing beside a hull is not an instant hit.
+  const DASH_SECONDS = .16, DASH_RATE = 3.5, DASH_GUARD = .3, DASH_COOLDOWN = 4;
+  // A drag this close to the finger counts as caught up, so it no longer names a direction.
+  const DASH_POINTER_SLACK = 6;
+  // Sits outside the 28 px guard ring so both stay readable at once.
+  const DASH_RING_RADIUS = 34;
+  const DASH_KEYS = ['ShiftLeft', 'ShiftRight', 'KeyE'];
+  const PILOT_BOUNDS = { left: 30, right: 450, top: 85, bottom: 593 };
   // `interval` is seconds between activations; `fire` mutates the world. Rank scaling is
   // read through weaponRank(), which treats an unranked weapon as rank 1 and lets an
   // evolved weapon inherit its base's maxed rank. Evolutions have the same shape and
@@ -91,8 +103,8 @@
   const weapons = {
     blaster: {
       name: 'Blaster', icon: '✦', tag: 'PHYSICAL', max: 5, interval: 1,
-      blurb: 'Aimed bursts that widen each rank. Tracks a close siege leak, then a winding howitzer, then a restoring medic. Evolves into the Arc laser.',
-      description: 'Aimed bursts. Ranks 1→5 widen the volley 1×1, 1×2, 2×2, 2×3, 3×3. Rounds grow with threat. Tracks a close siege leak, then a winding howitzer, then a restoring medic. Evolves into the Arc laser.',
+      blurb: 'Aimed bursts that widen each rank. Tracks a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic. Evolves into the Arc laser.',
+      description: 'Aimed bursts. Ranks 1→5 widen the volley 1×1, 1×2, 2×2, 2×3, 3×3. Rounds grow with threat. Tracks a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic. Evolves into the Arc laser.',
       fire(weapon, target) {
         if (firePattern(weapon, target, 'blaster', fireInterval())) shotSound('blaster');
       }
@@ -100,7 +112,7 @@
     gravity: {
       name: 'Gravity', icon: '◉', tag: 'GRAVITY', max: 5, interval: 1,
       blurb: 'Charged rounds pull enemies together until they crush. Tracks a siege hull so a charged carrier can gather lighter hulls.',
-      description: 'Aimed rounds charge enemies; ranks widen the volley and add bursts. Charged enemies pull each other together, collide as solid bodies, and crush on contact. Pull and separation keep every body inside the lane, and sway stays on the portrait at that edge. A siege hull holds its lane when a charged hull or a collision would haul it toward the outpost. While a siege hull is on the field, aim stays on that hull so a charged carrier can gather lighter hulls. A medic comes next, then a howitzer, then the nearest hull.',
+      description: 'Aimed rounds charge enemies; ranks widen the volley and add bursts. Charged enemies pull each other together, collide as solid bodies, and crush on contact. Pull and separation keep every body inside the lane, and sway stays on the portrait at that edge. A siege hull holds its lane when a charged hull or a collision would haul it toward the outpost. While a siege hull is on the field, aim stays on that hull so a charged carrier can gather lighter hulls. A medic comes next, then a howitzer, then a mortar, then the nearest hull.',
       fire(weapon, target) {
         if (!firePattern(weapon, target, 'gravity', 1)) return false;
         shotSound('gravity');
@@ -109,16 +121,16 @@
     },
     cryo: {
       name: 'Cryo', icon: '❆', tag: 'CRYO', max: 5, interval: .9,
-      blurb: 'Frost stacks slow a target to a crawl, then shatter it. Tracks a close siege leak, then a winding howitzer, then a restoring medic.',
-      description: 'Aimed frost volleys (1×1, 1×2, 2×2, 2×3, 3×3 at ranks 1–5) that stack slow on impact and in a burst. Each stack slows less than the last. At speed 10 the target crawls; the shatter waits longer as threat and the volley grow. No direct damage. Tracks a close siege leak, then a winding howitzer, then a restoring medic.',
+      blurb: 'Frost stacks slow a target to a crawl, then shatter it. Tracks a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic.',
+      description: 'Aimed frost volleys (1×1, 1×2, 2×2, 2×3, 3×3 at ranks 1–5) that stack slow on impact and in a burst. Each stack slows less than the last. At speed 10 the target crawls; the shatter waits longer as threat and the volley grow. No direct damage. Tracks a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic.',
       fire(weapon, target) {
         if (firePattern(weapon, target, 'cryo', .9)) shotSound('cryo');
       }
     },
     rad: {
       name: 'Rad', icon: '☣', tag: 'RAD', max: 5, interval: 1,
-      blurb: 'Radiation stacks ramp damage. Aims at the leak risk, then a covering medic. Hunts a winding howitzer when that shot lands before the leak.',
-      description: 'Aimed rounds add permanent radiation stacks; ranks widen the volley and add bursts. Damage ramps with every stack, and auto-aim targets the enemy about to leak. If a medic restore covers that burn, aim hunts the medic. A winding howitzer takes the lock when that shot lands before the leak.',
+      blurb: 'Radiation stacks ramp damage. Aims at the leak risk, then a covering medic. Hunts a winding howitzer or a locking mortar when that shot or blast lands before the leak.',
+      description: 'Aimed rounds add permanent radiation stacks; ranks widen the volley and add bursts. Damage ramps with every stack, and auto-aim targets the enemy about to leak. If a medic restore covers that burn, aim hunts the medic. A winding howitzer or a locking mortar takes the lock when that shot or blast lands before the leak.',
       fire(weapon, target) {
         if (firePattern(weapon, target, 'rad', 1)) shotSound('rad');
       }
@@ -155,8 +167,8 @@
     },
     mines: {
       name: 'Mines', icon: '✸', tag: 'MINES', max: 5, interval: 1,
-      blurb: 'Rear charges roll with you and blast on contact. Faces the lead, tracking a close siege leak, then a winding howitzer, then a restoring medic.',
-      description: 'Drops armed charges behind you that roll with your momentum. The layer faces the lead, tracking a close siege leak, then a winding howitzer, then a restoring medic. Enemies that touch a charge take blast damage that grows with threat. Phase rounds reach out, Volatile rounds leave the ground hot.',
+      blurb: 'Rear charges roll with you and blast on contact. Faces the lead, tracking a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic.',
+      description: 'Drops armed charges behind you that roll with your momentum. The layer faces the lead, tracking a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic. Enemies that touch a charge take blast damage that grows with threat. Phase rounds reach out, Volatile rounds leave the ground hot.',
       fire(weapon) {
         if (weapon.cooldown > 1e-9) return;
         const pilot = state.pilot, rankNow = mineRank();
@@ -176,7 +188,7 @@
   const evolutions = {
     arc: {
       name: 'Arc laser', icon: '⚡', tag: 'ARC', max: 1, interval: .2, from: 'blaster', requires: 'pierce',
-      description: 'Replaces your blaster with a beam that pierces every enemy along the aim line. It tracks a close siege leak, then a winding howitzer, then a restoring medic, grows with threat and fires five times a second before Overdrive.',
+      description: 'Replaces your blaster with a beam that pierces every enemy along the aim line. It tracks a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic, grows with threat and fires five times a second before Overdrive.',
       ready: () => evolutionReady('arc', 'blaster', 'pierce'),
       fire(weapon, target) {
         if (weapon.cooldown > 1e-9 || !target) return;
@@ -199,7 +211,7 @@
     },
     singularity: {
       name: 'Singularity', icon: '◉', tag: 'SINGULARITY', max: 1, interval: 1, from: 'gravity', requires: 'blast',
-      description: 'Gravity rounds gain a ' + SINGULARITY_PULL + '× pull force over a ' + SINGULARITY_RANGE + '× wider range, and every ' + SINGULARITY_WELL_EVERY + 'th volley opens a collapse well that drags the pile into a point and implodes it. Tracks a siege hull, then a medic, then a howitzer.',
+      description: 'Gravity rounds gain a ' + SINGULARITY_PULL + '× pull force over a ' + SINGULARITY_RANGE + '× wider range, and every ' + SINGULARITY_WELL_EVERY + 'th volley opens a collapse well that drags the pile into a point and implodes it. Tracks a siege hull, then a medic, then a howitzer, then a mortar.',
       ready: () => evolutionReady('singularity', 'gravity', 'blast'),
       fire(weapon, target) {
         // The volley counter lives on the weapon instance, which syncWeapons() recreates on
@@ -217,14 +229,14 @@
       name: 'Absolute zero', icon: '❄', tag: 'ABSOLUTE ZERO', max: 1, interval: .9, from: 'cryo', requires: 'blast',
       description: 'A crawl opens a ' + ZERO_RADIUS + ' px frost field for ' + ZERO_LIFE + 's. The field pulses '
         + ZERO_PULSE_STACKS + ' slow stacks every ' + ZERO_PULSE + 's, then dumps ' + ZERO_BURST_STACKS
-        + ' when it expires. Up to ' + ZERO_CAP + ' fields at once. Tracks a close siege leak, then a winding howitzer, then a restoring medic.',
+        + ' when it expires. Up to ' + ZERO_CAP + ' fields at once. Tracks a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic.',
       ready: () => evolutionReady('absolute', 'cryo', 'blast'),
       // The volley stays Cryo's. The evolution is the frost field planted when a crawl starts.
       fire(weapon, target) { weapons.cryo.fire(weapon, target); }
     },
     meltdown: {
       name: 'Meltdown', icon: '☢', tag: 'MELTDOWN', max: 1, interval: 1, from: 'rad', requires: 'pierce',
-      description: 'Radiation ticks faster and spreads to nearby enemies when a host dies. Hunts a covering medic. A winding howitzer takes the lock when that shot lands before the leak.',
+      description: 'Radiation ticks faster and spreads to nearby enemies when a host dies. Hunts a covering medic. A winding howitzer or a locking mortar takes the lock when that shot or blast lands before the leak.',
       ready: () => evolutionReady('meltdown', 'rad', 'pierce'),
       fire(weapon, target) { weapons.rad.fire(weapon, target); }
     },
@@ -236,7 +248,7 @@
     },
     cluster: {
       name: 'Cluster mines', icon: '✹', tag: 'CLUSTER MINES', max: 1, interval: 1, from: 'mines', requires: 'blast',
-      description: 'Detonating a charge scatters two smaller sub-charges around the blast. Faces the lead, tracking a close siege leak, then a winding howitzer, then a restoring medic.',
+      description: 'Detonating a charge scatters two smaller sub-charges around the blast. Faces the lead, tracking a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic.',
       ready: () => evolutionReady('cluster', 'mines', 'blast'),
       fire(weapon) { weapons.mines.fire(weapon); }
     }
@@ -526,8 +538,9 @@
       packNoted: false, shedNoted: false, shatterNoted: false, zeroNoted: false,
       zeroBurstNoted: false, wellNoted: false, wellImplodeNoted: false,
       mineCapNoted: false, zeroCapNoted: false, wardenMissNoted: false, fieldFullNoted: false,
-      medicNoted: false, medicHealNoted: false, howitzerNoted: false,
+      medicNoted: false, medicHealNoted: false, howitzerNoted: false, mortarNoted: false,
       pilot: { x: 240, y: 545, hitTimer: 0, hitWindow: 0, angle: -Math.PI / 2, vx: 0, vy: 0 },
+      dash: { time: 0, cooldown: 0, x: 0, y: 0, heading: null },
       weapons: [], runTime: 0, threat: 1, choices: [], overdrive: 0, integrityWarned: false };
     paused = false; keys.clear(); pointer = null; manualHold = false; restartArmed = false; restartConfirm = 0;
     replayArmed = null; replayConfirm = 0;
@@ -538,7 +551,7 @@
     clearTimeout(bannerTimer); $('banner').classList.remove('visible');
     $('auto-fire').checked = autoFire; closeUpgrade();
     overlay('ONE PILOT. SIX WEAPONS.', 'Choose your<br>weapon.',
-      'Your weapon aims and fires automatically. Pick one of six — tap a card or press 1–6, including the numpad. Each card names the passive that weapon pairs with to evolve, and aimed cards name the siege, howitzer, and medic lock. It stays locked until you restart. Dodge, earn XP, rank it up, and evolve it. Keep the base alive.',
+      'Your weapon aims and fires automatically. Pick one of six — tap a card or press 1–6, including the numpad. Each card names the passive that weapon pairs with to evolve, and aimed cards name the siege, howitzer, mortar, and medic lock. It stays locked until you restart. Dodge, earn XP, rank it up, and evolve it. Keep the base alive.',
       'Start surviving', 'AUTO AIM · LOCKED WEAPON · EVOLUTIONS');
     renderWeaponPicker(); showWeaponPicker();
     message('Pick a weapon. It is locked for this run.');
@@ -747,19 +760,23 @@
       const label = siege.phase ? name + ' P' + siege.phase : name;
       const eta = siegeLeakEta(siege);
       const hint = eta ? label + ' · ' + eta + 's' : label;
-      // A farther siege hull can share the field with a closer winding howitzer or restoring medic.
-      // Rad can also take that lock when the shot or restore is the sooner integrity hit.
-      const winding = windingHowitzerTarget();
+      // A farther siege hull can share the field with a closer winding howitzer, locking
+      // mortar, or restoring medic. Rad can also take that lock when the shot, blast, or
+      // restore is the sooner integrity hit.
+      const coming = comingIntegrityTarget();
       const restoring = restoringMedicTarget();
       const lock = state.phase === 'combat' ? weaponTarget() : null;
-      if (winding && ((!leakingSoon(siege) && winding.y > siege.y) || lock === winding)) return hint + ' · HOWITZER';
+      if (coming && ((!leakingSoon(siege) && coming.y > siege.y) || lock === coming)) {
+        return hint + (coming.type === 'mortar' ? ' · MORTAR' : ' · HOWITZER');
+      }
       if (restoring && ((!leakingSoon(siege) && restoring.y > siege.y) || lock === restoring)) return hint + ' · MEDIC';
       return hint;
     }
-    const gun = windingHowitzerTarget();
-    if (gun) {
-      const eta = siegeLeakEta(gun);
-      return eta ? 'HOWITZER · ' + eta + 's' : 'HOWITZER';
+    const coming = comingIntegrityTarget();
+    if (coming) {
+      const name = coming.type === 'mortar' ? 'MORTAR' : 'HOWITZER';
+      const eta = siegeLeakEta(coming);
+      return eta ? name + ' · ' + eta + 's' : name;
     }
     const medic = medicAimTarget();
     if (medic) {
@@ -834,6 +851,7 @@
     if ($('copy-seed')) $('copy-seed').disabled = !seedToCopy();
     const id = state.weaponId ? activeWeaponId() : null;
     if ($('shot-total') && (id === 'mines' || id === 'cluster')) $('shot-total').textContent = shotTotalLabel(id);
+    renderDashUI();
     renderThreatHud();
   }
   function liveKitLabel() {
@@ -1105,33 +1123,33 @@
   function shotTotalLabel(id) {
     if (id === 'blaster') {
       const pattern = shotPattern(), bullets = pattern.bursts * pattern.parallel;
-      return bullets + ' bullet' + (bullets === 1 ? '' : 's') + ' per cycle · bursts × parallel bullets · grows with threat · tracks a close siege leak, then a winding howitzer, then a restoring medic';
+      return bullets + ' bullet' + (bullets === 1 ? '' : 's') + ' per cycle · bursts × parallel bullets · grows with threat · tracks a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic';
     }
     if (isBulletWeapon(id)) {
       const pattern = shotPattern(id), bullets = pattern.bursts * pattern.parallel;
       const note = {
-        cryo: 'frost rounds · crawl, then shatter · tracks a close siege leak, then a winding howitzer, then a restoring medic',
+        cryo: 'frost rounds · crawl, then shatter · tracks a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic',
         absolute: 'frost rounds · a crawl opens a ' + ZERO_RADIUS + ' px field for ' + ZERO_LIFE
-          + 's · ' + ZERO_PULSE_STACKS + ' stacks every ' + ZERO_PULSE + 's, then ' + ZERO_BURST_STACKS + ' on expiry · tracks a close siege leak, then a winding howitzer, then a restoring medic',
-        gravity: 'gravity rounds · charged enemies magnetise and collide · tracks a siege hull, then a medic, then a howitzer',
+          + 's · ' + ZERO_PULSE_STACKS + ' stacks every ' + ZERO_PULSE + 's, then ' + ZERO_BURST_STACKS + ' on expiry · tracks a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic',
+        gravity: 'gravity rounds · charged enemies magnetise and collide · tracks a siege hull, then a medic, then a howitzer, then a mortar',
         singularity: 'gravity rounds · ' + SINGULARITY_PULL + '× pull force over ' + SINGULARITY_RANGE
           + '× range · every ' + SINGULARITY_WELL_EVERY + 'th volley opens a ' + SINGULARITY_WELL_RADIUS
-          + ' px well for ' + SINGULARITY_WELL_LIFE + 's, then implodes · tracks a siege hull, then a medic, then a howitzer',
-        rad: 'radiation rounds · stacks scale the burn · hunts a covering medic · hunts a winding howitzer when that shot lands first',
-        meltdown: 'radiation rounds · stacks scale the burn · hunts a covering medic · hunts a winding howitzer when that shot lands first'
+          + ' px well for ' + SINGULARITY_WELL_LIFE + 's, then implodes · tracks a siege hull, then a medic, then a howitzer, then a mortar',
+        rad: 'radiation rounds · stacks scale the burn · hunts a covering medic · hunts a winding howitzer or a locking mortar when that shot or blast lands first',
+        meltdown: 'radiation rounds · stacks scale the burn · hunts a covering medic · hunts a winding howitzer or a locking mortar when that shot or blast lands first'
       }[id];
       return bullets + ' round' + (bullets === 1 ? '' : 's') + ' per cycle · bursts × parallel; ' + note;
     }
     return ({
-      arc: 'arc laser · pierces every enemy in the aim line, tracks a close siege leak, then a winding howitzer, then a restoring medic, grows with threat',
+      arc: 'arc laser · pierces every enemy in the aim line, tracks a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic, grows with threat',
       orbit: 'asteroid belt · ' + orbitRockCount() + ' rock' + (orbitRockCount() === 1 ? '' : 's') + ' in orbit, contact damage that grows with threat, no aiming',
       twin: 'planetary ring · ' + orbitRockCount() + ' rocks, faster spin, harder contact that grows with threat',
       mines: 'mine layer · ' + (mineRank() >= 4 ? '2 charges' : '1 charge') + ' per drop · live '
         + ((state.mines || []).length) + '/' + mineCap()
-        + ' · charges roll with your momentum · blast grows with threat · faces the lead, tracking a close siege leak, then a winding howitzer, then a restoring medic'
+        + ' · charges roll with your momentum · blast grows with threat · faces the lead, tracking a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic'
         + (rank('pierce') > 0 ? ' · phase fuse' : rank('blast') > 0 ? ' · volatile burn' : ''),
       cluster: 'cluster mines · live ' + ((state.mines || []).length) + '/' + mineCap()
-        + ' · detonations scatter sub-charges that inherit the blast · blast grows with threat · faces the lead, tracking a close siege leak, then a winding howitzer, then a restoring medic'
+        + ' · detonations scatter sub-charges that inherit the blast · blast grows with threat · faces the lead, tracking a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic'
     })[id] || '';
   }
   function renderLoadout() {
@@ -1372,7 +1390,7 @@
         description.textContent = hint ? data.description + ' ' + hint : data.description;
       }
       const pick = document.createElement('span'); pick.className = 'upgrade-pick'; pick.textContent = '[' + (index + 1) + '] SELECT UPGRADE →';
-      card.append(icon, badge, name, description, pick); card.addEventListener('click', () => chooseUpgrade(id)); container.append(card);
+      card.append(icon, badge, name, description, pick); onPress(card, () => chooseUpgrade(id)); container.append(card);
     });
     const reroll = $('upgrade-reroll');
     const canReroll = canRerollChoices();
@@ -1381,16 +1399,36 @@
       reroll.disabled = !canReroll;
       reroll.textContent = canReroll ? 'Reroll offers · R' : 'Reroll offers';
     }
-    if ($('upgrade-hint')) {
-      const shortcuts = state.choices.map((_, index) => index + 1).join(' / ');
-      $('upgrade-hint').textContent = 'CHOOSE WITH ' + shortcuts + ' OR THE NUMPAD' + (canReroll ? ' · REROLL WITH R' : ' OR TAP A CARD');
-    }
+    renderUpgradeHint();
     container.children[0]?.focus({ preventScroll: true });
+  }
+  function renderUpgradeHint() {
+    const hint = $('upgrade-hint');
+    if (!hint) return;
+    if (pointer && pointer.touch) {
+      hint.textContent = 'KEEP YOUR DRAG · TAP A CARD WITH ANOTHER FINGER';
+      return;
+    }
+    const shortcuts = state.choices.map((_, index) => index + 1).join(' / ');
+    hint.textContent = 'CHOOSE WITH ' + shortcuts + ' OR THE NUMPAD' + (canRerollChoices() ? ' · REROLL WITH R' : ' OR TAP A CARD');
+  }
+  // A second finger beside a held drag never produces a click, so its lift counts as the
+  // press. Sliding off the control before lifting cancels it, as it would for a click.
+  function onPress(control, action) {
+    control.addEventListener('click', () => action());
+    control.addEventListener('pointerup', event => {
+      if (event.isPrimary !== false) return;
+      const box = control.getBoundingClientRect();
+      const inside = event.clientX >= box.left && event.clientX <= box.left + box.width
+        && event.clientY >= box.top && event.clientY <= box.top + box.height;
+      if (inside) action();
+    });
   }
   function requestUpgrade() {
     if (paused || state.phase !== 'combat' || state.xp < nextLevelXP(state.level)) return false;
     state.xp -= nextLevelXP(state.level); state.level++; state.phase = 'upgrade';
-    keys.clear(); pointer = null; manualHold = false;
+    // Held keys, a held drag, and Hold to fire stay live through the sheet. Their release
+    // events still arrive while it is open, so only a control that is really held resumes.
     state.choices = pickChoices();
     $('upgrade-kicker').textContent = 'LEVEL ' + state.level + ' UNLOCKED';
     if ($('upgrade-description')) {
@@ -1480,6 +1518,9 @@
     // Howitzers join after the authored 300s window and take a leftover drone slice,
     // so earlier specialists keep the share they already had.
     if (threat >= HOWITZER_THREAT && roll < runnerCut + .11) return 'howitzer';
+    // Mortars join after howitzers and take a leftover drone slice, so earlier specialists
+    // keep the share they already had.
+    if (threat >= MORTAR_THREAT && roll < runnerCut + .16) return 'mortar';
     return 'drone';
   }
   function aliveCount() {
@@ -1518,6 +1559,7 @@
       splitter: { hp: 78 * scale, speed: 26 + state.threat * 1.4, radius: 16, xp: 10, damage: 10, color: '#ff9ad5' },
       medic: { hp: 64 * scale, speed: 24 + state.threat * 1.2, radius: 14, xp: 11, damage: 8, color: '#7ee0c8' },
       howitzer: { hp: 88 * scale, speed: 20 + state.threat * 1.0, radius: 15, xp: 13, damage: 11, color: '#9ad0ff' },
+      mortar: { hp: 96 * scale, speed: 18 + state.threat * .9, radius: 16, xp: 14, damage: 12, color: '#c4b48a' },
       shard: { hp: 16 * scale, speed: 64 + state.threat * 2.8, radius: 7, xp: 2, damage: 3, color: '#ffc0e0' },
       boss: { hp: 3200 * scale, speed: 16, radius: 40, xp: 80, damage: 100, color: '#ff687e' },
       warden: { hp: 2800 * scale, speed: 12, radius: 38, xp: 90, damage: 100, color: '#ff8f5a' }
@@ -1532,7 +1574,7 @@
     const enemy = { ...data, type: hull, role: warden ? 'warden' : hull === 'boss' ? 'carrier' : hull,
       maxHp: data.hp, x, originX: x, y, time: 0, flash: 0, attackClock: 2,
       chill: 0, cryoStacks: 0, cryoFreezeStacks: 0, frozen: false, rad: 0, charge: 0, chargeTimer: 0, driftX: 0, driftY: 0, vx: 0, vy: 0, impactClock: 0, orbitClock: 0,
-      telegraph: 0, diving: false, breach: false, phase: 1, summoned: false, strike: null };
+      telegraph: 0, diving: false, breach: false, phase: 1, summoned: false, strike: null, blast: null };
     // Elites keep the drone silhouette and only arrive once the early curve is behind us.
     // The extra roll is gated so threat-1 spawns consume the same random stream as before.
     // Escorts keep the ordinary drone hull. The elite roll still runs so a carrier call
@@ -1558,10 +1600,13 @@
     if (enemy.type === 'howitzer' && state.phase === 'combat') {
       noteOnce('howitzerNoted', 'A howitzer entered the lane.');
     }
+    if (enemy.type === 'mortar' && state.phase === 'combat') {
+      noteOnce('mortarNoted', 'A mortar entered the lane.');
+    }
     return enemy;
   }
   const medicHeal = () => MEDIC_HEAL * hullScale();
-  const medicIgnores = enemy => leakIsSiege(enemy) || !!(enemy && enemy.type === 'howitzer');
+  const medicIgnores = enemy => leakIsSiege(enemy) || !!(enemy && (enemy.type === 'howitzer' || enemy.type === 'mortar'));
   function medicHealers(enemy) {
     // Siege hulls and howitzers stay on their own clock. A restore would undo a focused finish
     // or keep a gun firing at the defender.
@@ -1612,6 +1657,35 @@
     enemy.attackClock = HOWITZER_INTERVAL;
     enemy.telegraph = 0;
   }
+  function mortarReach() {
+    return MORTAR_RADIUS + PILOT_HIT_RADIUS;
+  }
+  function updateMortar(enemy, pilot, dt) {
+    if (enemy.y <= 0) { enemy.telegraph = 0; enemy.blast = null; return; }
+    if (enemy.blast) {
+      enemy.blast.life -= dt;
+      enemy.telegraph = 0;
+      if (enemy.blast.life > 0) return;
+      const landed = enemy.blast;
+      enemy.blast = null;
+      enemy.attackClock = MORTAR_INTERVAL;
+      if (distance(pilot, landed) < mortarReach() && pilot.hitTimer <= 0) {
+        pilot.hitTimer = .6; pilot.hitWindow = .6;
+        damageBase(shotCost(MORTAR_DAMAGE), 'shot', enemy);
+        burst(landed.x, landed.y, '#ffd36a', 14);
+        if (state.phase !== 'combat') return;
+      } else {
+        burst(landed.x, landed.y, '#c4b48a', 10);
+      }
+      return;
+    }
+    enemy.attackClock -= dt;
+    const winding = enemy.attackClock > 0 && enemy.attackClock <= MORTAR_WINDUP;
+    enemy.telegraph = winding ? enemy.attackClock : 0;
+    if (enemy.attackClock > 0) return;
+    enemy.blast = { x: pilot.x, y: pilot.y, life: MORTAR_LOCK };
+    enemy.telegraph = 0;
+  }
   function flushShards() {
     const shards = state.pendingShards || [];
     state.pendingShards = [];
@@ -1627,6 +1701,7 @@
     if (enemy.type === 'splitter') return { rate: 1.3, amp: 22 };
     if (enemy.type === 'medic') return { rate: .9, amp: 14 };
     if (enemy.type === 'howitzer') return { rate: .7, amp: 10 };
+    if (enemy.type === 'mortar') return { rate: .65, amp: 9 };
     if (enemy.type === 'shard') return { rate: 3.2, amp: 12 };
     return { rate: .8, amp: 16 };
   }
@@ -1934,13 +2009,13 @@
       const healer = medicRestoring(best);
       if (healer) best = healer;
     }
-    // A winding howitzer shot can land before that leak. Hunt the gun while the shot
-    // is the sooner integrity hit, then return to the leak risk.
-    const gun = windingHowitzerTarget();
-    if (gun && gun !== leak) {
-      const shotIn = gun.telegraph > 0 ? gun.telegraph : gun.attackClock;
+    // A winding howitzer shot or a locking mortar blast can land before that leak. Hunt
+    // the sooner of those guns while it is the sooner integrity hit, then return to the leak.
+    const coming = comingIntegrityTarget();
+    if (coming && coming !== leak) {
+      const shotIn = comingIntegrityIn(coming);
       const leakIn = leak ? leakSeconds(leak) : Infinity;
-      if (shotIn + 1e-6 < leakIn) return gun;
+      if (shotIn + 1e-6 < leakIn) return coming;
     }
     return best;
   }
@@ -1988,14 +2063,51 @@
     }
     return best;
   }
+  function mortarAimTarget() {
+    let best = null;
+    for (const enemy of state.enemies) {
+      if (enemy.hp <= 0 || enemy.type !== 'mortar' || enemy.y < 0 || enemy.y >= BASE_LINE) continue;
+      if (!best || enemy.y > best.y) best = enemy;
+    }
+    return best;
+  }
+  function mortarLocking(enemy) {
+    return !!(enemy && enemy.hp > 0 && enemy.type === 'mortar' && enemy.y >= 0 && enemy.y < BASE_LINE
+      && (enemy.blast || enemy.telegraph > 0 || (enemy.attackClock > 0 && enemy.attackClock <= MORTAR_WINDUP)));
+  }
+  function lockingMortarTarget() {
+    let best = null;
+    for (const enemy of state.enemies) {
+      if (!mortarLocking(enemy)) continue;
+      if (!best || enemy.y > best.y) best = enemy;
+    }
+    return best;
+  }
+  // The coming shot or blast closest to the outpost. Aimed weapons treat that hull like
+  // a winding howitzer so a mortar cannot hide behind an idle gun.
+  function comingIntegrityTarget() {
+    const gun = windingHowitzerTarget();
+    const mortar = lockingMortarTarget();
+    if (gun && mortar) return gun.y >= mortar.y ? gun : mortar;
+    return gun || mortar;
+  }
+  function comingIntegrityIn(enemy) {
+    if (!enemy) return Infinity;
+    if (enemy.type === 'mortar') {
+      if (enemy.blast) return enemy.blast.life;
+      const wind = enemy.telegraph > 0 ? enemy.telegraph : enemy.attackClock;
+      return wind + MORTAR_LOCK;
+    }
+    return enemy.telegraph > 0 ? enemy.telegraph : enemy.attackClock;
+  }
   // Aim is weapon-aware: Rad wants whoever is about to leak through. Gravity keeps the
   // siege lock for the whole fight, because crush needs that hull charged. Other aimed
   // weapons lock a siege hull once that leak is close, or once that hull is nearer the
-  // outpost than a winding howitzer or restoring medic. While the siege hull is still
-  // farther away, a closer winding howitzer comes first so the coming shot can be
-  // stopped, then a closer restoring medic so the pack cannot keep standing. A live
-  // siege hull otherwise outranks a medic, a medic outranks an idle howitzer, and a
-  // howitzer outranks trash.
+  // outpost than a winding howitzer, a locking mortar, or a restoring medic. While the
+  // siege hull is still farther away, a closer winding howitzer or locking mortar comes
+  // first so the coming shot or blast can be stopped, then a closer restoring medic so
+  // the pack cannot keep standing. A live siege hull otherwise outranks a medic, a medic
+  // outranks an idle howitzer, a howitzer outranks an idle mortar, and a mortar outranks trash.
   // Area weapons ignore aim. The reticle follows the same choice.
   function closerToOutpost(siege, other) {
     return !!(siege && other && other.y > siege.y);
@@ -2007,15 +2119,15 @@
       const siege = siegeAimTarget();
       const gravityLock = id === 'gravity' || id === 'singularity';
       if (siege && (gravityLock || leakingSoon(siege))) return siege;
-      if (gravityLock) return siege || medicAimTarget() || howitzerAimTarget() || aimTarget();
-      const winding = windingHowitzerTarget();
+      if (gravityLock) return siege || medicAimTarget() || howitzerAimTarget() || mortarAimTarget() || aimTarget();
+      const coming = comingIntegrityTarget();
       const restoring = restoringMedicTarget();
       if (siege) {
-        if (closerToOutpost(siege, winding)) return winding;
+        if (closerToOutpost(siege, coming)) return coming;
         if (closerToOutpost(siege, restoring)) return restoring;
         return siege;
       }
-      return winding || restoring || medicAimTarget() || howitzerAimTarget() || aimTarget();
+      return coming || restoring || medicAimTarget() || howitzerAimTarget() || mortarAimTarget() || aimTarget();
     }
     return aimTarget();
   }
@@ -3336,7 +3448,7 @@
       const cost = lost + ' integrity.';
       if (source === 'leak') hitNote = 'The ' + hull + ' leaked for ' + cost;
       if (source === 'contact') hitNote = 'The defender took ' + lost + ' integrity damage from the ' + hull + '.';
-      if (source === 'shot') hitNote = 'A hostile shot cost ' + cost;
+      if (source === 'shot') hitNote = enemy && enemy.type === 'mortar' ? 'A mortar blast cost ' + cost : 'A hostile shot cost ' + cost;
       if (source === 'strike') hitNote = 'A warden strike cost ' + cost;
     }
     if (motionOn()) state.shake = Math.max(state.shake, SHAKE_HIT);
@@ -3561,20 +3673,88 @@
     return String(Math.floor(total / 60)).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0');
   }
 
+  function movePilot(dx, dy) {
+    const pilot = state.pilot;
+    pilot.x = clamp(pilot.x + dx, PILOT_BOUNDS.left, PILOT_BOUNDS.right);
+    pilot.y = clamp(pilot.y + dy, PILOT_BOUNDS.top, PILOT_BOUNDS.bottom);
+  }
+  function heldDirection() {
+    const x = (keys.has('ArrowRight') || keys.has('KeyD') ? 1 : 0) - (keys.has('ArrowLeft') || keys.has('KeyA') ? 1 : 0);
+    const y = (keys.has('ArrowDown') || keys.has('KeyS') ? 1 : 0) - (keys.has('ArrowUp') || keys.has('KeyW') ? 1 : 0);
+    const magnitude = Math.hypot(x, y) || 1;
+    return { x: x / magnitude, y: y / magnitude };
+  }
+  // A dash can carry the defender past the finger. The drag then keeps that offset until
+  // the finger lifts, so the held touch does not walk the dash straight back.
+  function dragTarget() {
+    if (!pointer.offset) return pointer;
+    return {
+      x: clamp(pointer.x + pointer.offset.x, PILOT_BOUNDS.left, PILOT_BOUNDS.right),
+      y: clamp(pointer.y + pointer.offset.y, PILOT_BOUNDS.top, PILOT_BOUNDS.bottom)
+    };
+  }
+  // Held keys win, then a drag that is still catching up, then the last way the defender moved.
+  function dashDirection() {
+    const held = heldDirection();
+    if (held.x || held.y) return held;
+    if (pointer) {
+      const drag = dragTarget(), dx = drag.x - state.pilot.x, dy = drag.y - state.pilot.y;
+      const span = Math.hypot(dx, dy);
+      if (span > DASH_POINTER_SLACK) return { x: dx / span, y: dy / span };
+    }
+    return state.dash.heading;
+  }
+  function dashReady() {
+    return state.phase === 'combat' && !paused && state.dash.cooldown <= 0;
+  }
+  function startDash() {
+    if (!dashReady()) return false;
+    const direction = dashDirection();
+    // No direction yet means the defender has not moved this run. Keep the charge.
+    if (!direction) { uiNote('Move first, then dash that way.'); return false; }
+    const dash = state.dash, pilot = state.pilot;
+    dash.x = direction.x; dash.y = direction.y;
+    dash.time = DASH_SECONDS; dash.cooldown = DASH_COOLDOWN;
+    // A longer guard from a hit stays; the dash never shortens it.
+    if (pilot.hitTimer < DASH_GUARD) { pilot.hitTimer = DASH_GUARD; pilot.hitWindow = DASH_GUARD; }
+    sfx('dash', 480, .1, 'triangle', .012);
+    renderDashUI();
+    return true;
+  }
+  // Returns the part of the frame the burst used.
+  function updateDash(dt) {
+    const dash = state.dash;
+    dash.cooldown = Math.max(0, dash.cooldown - dt);
+    const used = Math.min(dt, dash.time);
+    if (used <= 0) return 0;
+    dash.time -= used;
+    const reach = moveSpeed() * DASH_RATE * used;
+    movePilot(dash.x * reach, dash.y * reach);
+    if (pointer) {
+      const drag = dragTarget(), pilot = state.pilot;
+      const passedFinger = (drag.x - pilot.x) * dash.x + (drag.y - pilot.y) * dash.y < 0;
+      if (passedFinger) pointer.offset = { x: pilot.x - pointer.x, y: pilot.y - pointer.y };
+    }
+    return used;
+  }
+
   function update(dt) {
     if (paused || state.phase !== 'combat') return;
     const pilot = state.pilot;
-    const mx = (keys.has('ArrowRight') || keys.has('KeyD') ? 1 : 0) - (keys.has('ArrowLeft') || keys.has('KeyA') ? 1 : 0);
-    const my = (keys.has('ArrowDown') || keys.has('KeyS') ? 1 : 0) - (keys.has('ArrowUp') || keys.has('KeyW') ? 1 : 0);
-    const magnitude = Math.hypot(mx, my) || 1;
     const prevX = pilot.x, prevY = pilot.y;
-    pilot.x = clamp(pilot.x + mx / magnitude * moveSpeed() * dt, 30, 450);
-    pilot.y = clamp(pilot.y + my / magnitude * moveSpeed() * dt, 85, 593);
+    // The burst owns its share of the frame, and ordinary movement gets the rest. A dash
+    // covers the same distance at any frame rate.
+    const dashDt = updateDash(dt), moveDt = dt - dashDt;
+    const held = heldDirection();
+    movePilot(held.x * moveSpeed() * moveDt, held.y * moveSpeed() * moveDt);
     if (pointer) {
-      const dx = pointer.x - pilot.x, dy = pointer.y - pilot.y;
-      const step = Math.min(1, moveSpeed() * dt / Math.max(1, Math.hypot(dx, dy)));
-      pilot.x = clamp(pilot.x + dx * step, 30, 450); pilot.y = clamp(pilot.y + dy * step, 85, 593);
+      const drag = dragTarget();
+      const dx = drag.x - pilot.x, dy = drag.y - pilot.y;
+      const step = Math.min(1, moveSpeed() * moveDt / Math.max(1, Math.hypot(dx, dy)));
+      movePilot(dx * step, dy * step);
     }
+    const movedX = pilot.x - prevX, movedY = pilot.y - prevY, moved = Math.hypot(movedX, movedY);
+    if (moved > 1e-6) state.dash.heading = { x: movedX / moved, y: movedY / moved };
     // Derive momentum from the position delta rather than the input vector, so keyboard,
     // pointer drag, and clamped edges all produce the velocity a rolling charge inherits.
     pilot.vx = dt > 0 ? (pilot.x - prevX) / dt : 0;
@@ -3729,6 +3909,10 @@
       }
       if (enemy.type === 'medic') updateMedic(enemy, dt);
       if (enemy.type === 'howitzer') updateHowitzer(enemy, pilot, dt);
+      if (enemy.type === 'mortar') {
+        updateMortar(enemy, pilot, dt);
+        if (state.phase !== 'combat') return;
+      }
       if (distance(enemy, pilot) < enemy.radius + PILOT_CONTACT_RADIUS && pilot.hitTimer <= 0) {
         pilot.hitTimer = 1; pilot.hitWindow = 1; damageBase(contactCost(), 'contact', enemy);
         if (state.phase !== 'combat') return;
@@ -3870,6 +4054,11 @@
       ctx.beginPath(); ctx.moveTo(-16, -8); ctx.lineTo(16, -8); ctx.lineTo(12, 10); ctx.lineTo(-12, 10); ctx.closePath(); ctx.fill();
       ctx.fillStyle = '#1a2438'; ctx.fillRect(-4, 6, 8, 14);
       ctx.strokeStyle = '#e8f6ff'; ctx.lineWidth = 1.5; ctx.strokeRect(-10, -12, 20, 6);
+    } else if (enemy.type === 'mortar') {
+      ctx.beginPath(); ctx.moveTo(-15, -6); ctx.lineTo(15, -6); ctx.lineTo(18, 12); ctx.lineTo(-18, 12); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#2a2418'; ctx.fillRect(-5, -16, 10, 14);
+      ctx.strokeStyle = '#f4ead4'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(0, -16, 5, Math.PI, 0); ctx.stroke();
     } else if (enemy.type === 'splitter') {
       ctx.beginPath(); ctx.arc(-5, 0, 11, 0, Math.PI * 2); ctx.fill();
       ctx.beginPath(); ctx.arc(6, 1, 9, 0, Math.PI * 2); ctx.fill();
@@ -3924,8 +4113,8 @@
       ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 9, 0, Math.PI * 2); ctx.stroke();
       ctx.setLineDash([]);
       ctx.beginPath(); ctx.moveTo(-6, enemy.radius + 12); ctx.lineTo(0, enemy.radius + 18); ctx.lineTo(6, enemy.radius + 12); ctx.stroke();
-      // A tank, lancer, medic, or howitzer wind-up also marks the time left before the breach, dive, restore, or shot starts.
-      const windup = enemy.breach === 'windup' ? TANK_WINDUP : enemy.diving === 'windup' ? LANCER_WINDUP : enemy.type === 'medic' ? MEDIC_WINDUP : enemy.type === 'howitzer' ? HOWITZER_WINDUP : 0;
+      // A tank, lancer, medic, howitzer, or mortar wind-up also marks the time left before the breach, dive, restore, shot, or blast starts.
+      const windup = enemy.breach === 'windup' ? TANK_WINDUP : enemy.diving === 'windup' ? LANCER_WINDUP : enemy.type === 'medic' ? MEDIC_WINDUP : enemy.type === 'howitzer' ? HOWITZER_WINDUP : enemy.type === 'mortar' ? MORTAR_WINDUP : 0;
       if (windup) {
         const left = Math.max(0, Math.min(1, enemy.telegraph / windup));
         ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 10 + 14 * left, 0, Math.PI * 2); ctx.stroke();
@@ -4198,6 +4387,12 @@
           ctx.moveTo(markX - 3, 19); ctx.lineTo(markX + 3, 19);
           ctx.stroke();
         }
+        if (enemy.type === 'mortar') {
+          // A diamond marks an incoming mortar so the blast hull is readable before it enters.
+          ctx.beginPath();
+          ctx.moveTo(markX, 16); ctx.lineTo(markX + 4, 19); ctx.lineTo(markX, 22); ctx.lineTo(markX - 4, 19); ctx.closePath();
+          ctx.stroke();
+        }
       }
       if (!enemy.strike && enemy.role === 'warden' && enemy.telegraph > 0 && enemy.y > 0) {
         // The wind-up still tracks the defender. The strike locks onto this reach when it ends.
@@ -4229,6 +4424,21 @@
         ctx.beginPath(); ctx.moveTo(enemy.x, muzzleY);
         ctx.lineTo(enemy.x + Math.cos(angle) * 220, muzzleY + Math.sin(angle) * 220); ctx.stroke();
         ctx.setLineDash([]);
+      }
+      if (enemy.type === 'mortar' && enemy.y > 0 && (enemy.telegraph > 0 || enemy.blast)) {
+        // The wind-up still tracks the defender. The blast locks onto this reach when it ends.
+        const reach = mortarReach();
+        const at = enemy.blast || state.pilot;
+        ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.arc(at.x, at.y, reach, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+        const window = enemy.blast ? MORTAR_LOCK : MORTAR_WINDUP;
+        const left = Math.max(0, Math.min(1, (enemy.blast ? enemy.blast.life : enemy.telegraph) / window));
+        ctx.beginPath(); ctx.arc(at.x, at.y, reach * left, 0, Math.PI * 2); ctx.stroke();
+        if (enemy.blast) {
+          ctx.beginPath(); ctx.moveTo(at.x - 8, at.y); ctx.lineTo(at.x + 8, at.y);
+          ctx.moveTo(at.x, at.y - 8); ctx.lineTo(at.x, at.y + 8); ctx.stroke();
+        }
       }
       if (enemy.type === 'boss' && enemy.telegraph > 0 && enemy.role !== 'warden' && enemy.y > 0) {
         const angle = Math.atan2(state.pilot.y - enemy.y, state.pilot.x - enemy.x);
@@ -4498,6 +4708,23 @@
         ctx.beginPath(); ctx.arc(px, pilot.y - 32, 3, 0, Math.PI * 2); ctx.stroke();
       }
     }
+    const dash = state.dash;
+    if (dash.time > 0 && motionOn()) {
+      // Hull outlines trail the burst. Reduced motion keeps only the guard and recharge rings.
+      ctx.strokeStyle = '#65e5dd'; ctx.lineWidth = 1.5;
+      for (let ghost = 1; ghost <= 3; ghost++) {
+        ctx.save(); ctx.globalAlpha = .5 - ghost * .12;
+        ctx.translate(pilot.x - dash.x * ghost * 18, pilot.y - dash.y * ghost * 18); ctx.rotate(pilot.angle + Math.PI / 2);
+        ctx.beginPath(); ctx.moveTo(0, -24); ctx.lineTo(22, 15); ctx.lineTo(0, 17); ctx.lineTo(-22, 15); ctx.closePath(); ctx.stroke();
+        ctx.restore();
+      }
+    }
+    if (dash.cooldown > 0) {
+      // An arc closes into a full ring as the dash recharges, then disappears when it is ready.
+      const charged = 1 - dash.cooldown / DASH_COOLDOWN;
+      ctx.strokeStyle = '#65e5dd99'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(pilot.x, pilot.y, DASH_RING_RADIUS, -Math.PI / 2, -Math.PI / 2 + charged * Math.PI * 2); ctx.stroke();
+    }
     ctx.save(); ctx.translate(pilot.x, pilot.y); ctx.rotate(pilot.angle + Math.PI / 2);
     if (guardedNow()) {
       // Dashed ring marks the invulnerable window so a blink is not the only tell.
@@ -4593,7 +4820,9 @@
 
   function togglePause() {
     if (state.phase !== 'combat') return;
-    paused = !paused; keys.clear(); pointer = null;
+    // A key still held on resume keeps steering. A pause can be a long break, so it lets go
+    // of a drag and Hold to fire.
+    paused = !paused; pointer = null;
     manualHold = false;
     if (paused) {
       overlay('TAKE A BREATHER', 'Holding<br>position.', 'The field is frozen. Read the telegraphs, then resume when you are ready.', 'Resume game', sortieNote() + ' · P OR ESC TO RESUME');
@@ -4612,7 +4841,7 @@
   // Muting ramps the master to zero instead of tearing the graph down, so toggling during
   // a run never re-creates an oscillator graph.
   const audio = { ctx: null, master: null, noise: null };
-  const sfxClock = { shot: -1e9, kill: -1e9, hit: -1e9, ui: -1e9, shatter: -1e9, mine: -1e9, blast: -1e9, zero: -1e9, heal: -1e9 };
+  const sfxClock = { shot: -1e9, kill: -1e9, hit: -1e9, ui: -1e9, shatter: -1e9, mine: -1e9, blast: -1e9, zero: -1e9, heal: -1e9, dash: -1e9 };
   // Effects stay silent until a gesture creates the context; the sandbox has no AudioContext,
   // so every entry point below is a no-op there.
   function ensureAudio() {
@@ -4737,12 +4966,26 @@
     if (fire) {
       const show = !on && (state.phase === 'combat' || state.phase === 'upgrade');
       fire.hidden = !show;
-      fire.disabled = state.phase !== 'combat' || paused;
+      // A disabled button can miss the release, so it stays enabled behind the level-up sheet.
+      fire.disabled = !show || paused;
       fire.setAttribute('aria-pressed', String(manualHold));
     }
   }
+  function renderDashUI() {
+    const button = $('dash');
+    if (!button) return;
+    const cooldown = state.dash.cooldown;
+    button.disabled = state.phase !== 'combat' || paused;
+    // Recharging keeps the button enabled, so keyboard focus is not dropped mid-fight.
+    button.setAttribute('aria-disabled', String(cooldown > 0));
+    button.textContent = cooldown > 0 ? 'Dash · ' + Math.ceil(cooldown) + 's' : 'Dash ready';
+  }
   function setManualHold(on) {
-    manualHold = !!on && !$('auto-fire').checked && state.phase === 'combat' && !paused;
+    // A press during the level-up sheet must not drop a hold that is still down.
+    // Only a release, pause, or auto-fire change ends it.
+    if (on) {
+      if (!$('auto-fire').checked && state.phase === 'combat' && !paused) manualHold = true;
+    } else manualHold = false;
     renderAutoFireUI();
   }
   function setAutoFire(on) {
@@ -4794,8 +5037,18 @@
       if (typeof fire.setPointerCapture === 'function' && event.pointerId != null) fire.setPointerCapture(event.pointerId);
       setManualHold(true);
     });
-    fire.addEventListener('pointerup', event => { event.preventDefault(); setManualHold(false); if (canvas.focus) canvas.focus({ preventScroll: true }); });
-    fire.addEventListener('pointercancel', () => { setManualHold(false); if (canvas.focus) canvas.focus({ preventScroll: true }); });
+    // A release behind the level-up sheet leaves focus on the cards.
+    const releaseFire = () => { setManualHold(false); if (state.phase === 'combat' && canvas.focus) canvas.focus({ preventScroll: true }); };
+    fire.addEventListener('pointerup', event => { event.preventDefault(); releaseFire(); });
+    fire.addEventListener('pointercancel', releaseFire);
+  }
+  if ($('dash')) {
+    const button = $('dash');
+    // The press dashes, not the click: a second finger beside a drag never produces a click.
+    button.addEventListener('pointerdown', event => { event.preventDefault(); startDash(); });
+    button.addEventListener('pointerup', event => { event.preventDefault(); if (state.phase === 'combat' && canvas.focus) canvas.focus({ preventScroll: true }); });
+    // A click with no pointer detail came from the keyboard or assistive tech.
+    button.addEventListener('click', event => { if (!event.detail) startDash(); });
   }
   $('overlay-action').addEventListener('click', () => {
     if (paused) togglePause();
@@ -4803,7 +5056,7 @@
     else beginRun();
   });
   if ($('overlay-replay')) $('overlay-replay').addEventListener('click', replayLast);
-  if ($('upgrade-reroll')) $('upgrade-reroll').addEventListener('click', rerollChoices);
+  if ($('upgrade-reroll')) onPress($('upgrade-reroll'), rerollChoices);
   if ($('daily-run')) $('daily-run').addEventListener('click', armDaily);
   if ($('seed-input')) $('seed-input').addEventListener('input', () => {
     pendingSeed = null; pendingMode = 'free'; lockPendingSeed(); renderSeedPanel(); renderHangar();
@@ -4815,7 +5068,8 @@
   if ($('restart-battle')) $('restart-battle').addEventListener('click', requestRestart);
   if ($('overlay-restart')) $('overlay-restart').addEventListener('click', requestRestart);
   if ($('upgrade-restart')) $('upgrade-restart').addEventListener('click', requestRestart);
-  const gameKeys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'KeyP', 'Escape'];
+  const moveKeys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'KeyW', 'KeyA', 'KeyS', 'KeyD'];
+  const gameKeys = [...moveKeys, 'Space', 'KeyP', 'Escape'];
   function onGameKeyDown(event) {
     if (event.code === 'KeyC' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey
       && !typingInField(event.target) && seedToCopy()) {
@@ -4831,7 +5085,12 @@
         const cards = Array.from($('upgrade-choices').children), current = cards.indexOf(document.activeElement);
         event.preventDefault(); cards[(current + (event.shiftKey ? -1 : 1) + cards.length) % cards.length]?.focus();
       }
-      if (gameKeys.includes(event.code) && !(event.code === 'Space' && event.target.closest('.upgrade-card'))) event.preventDefault();
+      // A fresh Space presses the focused card. A repeat is still the fire hold from combat,
+      // so it must not take a card the player has not read.
+      const pressesCard = event.code === 'Space' && !event.repeat && event.target.closest('.upgrade-card');
+      if (gameKeys.includes(event.code) && !pressesCard) event.preventDefault();
+      // A direction pressed on the sheet steers as soon as combat resumes.
+      if (moveKeys.includes(event.code)) keys.add(event.code);
       return;
     }
     if (state.phase === 'ready') {
@@ -4843,10 +5102,12 @@
       if (!event.repeat) chooseWeapon(WEAPON_IDS[slot]);
       return;
     }
-    if (!gameKeys.includes(event.code) || state.phase !== 'combat') return;
+    const dashKey = DASH_KEYS.includes(event.code) && !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (!(dashKey || gameKeys.includes(event.code)) || state.phase !== 'combat') return;
     // Footer buttons and the volume slider keep combat movement live. A text field still owns typing.
     if (typingText(event.target)) return;
     event.preventDefault();
+    if (dashKey) { if (!event.repeat) startDash(); return; }
     if (event.code === 'KeyP' || event.code === 'Escape') { if (!event.repeat) togglePause(); }
     else keys.add(event.code);
   }
@@ -4856,7 +5117,8 @@
   // does not keep drifting on a key that was never lifted. The simulation keeps running:
   // browsers already throttle requestAnimationFrame in a hidden tab, and the frame loop
   // clamps dt, so time away costs you without silently freezing the fight.
-  const releaseInputs = () => { keys.clear(); pointer = null; manualHold = false; renderAutoFireUI(); };
+  const dropDrag = () => { pointer = null; if (state.phase === 'upgrade') renderUpgradeHint(); };
+  const releaseInputs = () => { keys.clear(); dropDrag(); manualHold = false; renderAutoFireUI(); };
   window.addEventListener('blur', releaseInputs);
   // Hiding the tab releases held inputs. Coming back resumes the audio context so effects
   // can play again after the browser suspended it.
@@ -4871,10 +5133,10 @@
   window.addEventListener('keydown', unlockAudio);
   canvas.addEventListener('pointerdown', event => {
     if (paused || state.phase !== 'combat' || pointer) return;
-    event.preventDefault(); canvas.focus({ preventScroll: true }); pointer = { ...canvasPoint(event), id: event.pointerId }; canvas.setPointerCapture(event.pointerId);
+    event.preventDefault(); canvas.focus({ preventScroll: true }); pointer = { ...canvasPoint(event), id: event.pointerId, touch: event.pointerType === 'touch' }; canvas.setPointerCapture(event.pointerId);
   });
-  canvas.addEventListener('pointermove', event => { if (pointer && pointer.id === event.pointerId) pointer = { ...canvasPoint(event), id: event.pointerId }; });
-  const release = event => { if (pointer && pointer.id === event.pointerId) pointer = null; };
+  canvas.addEventListener('pointermove', event => { if (pointer && pointer.id === event.pointerId) Object.assign(pointer, canvasPoint(event)); });
+  const release = event => { if (pointer && pointer.id === event.pointerId) dropDrag(); };
   canvas.addEventListener('pointerup', release); canvas.addEventListener('pointercancel', release); canvas.addEventListener('lostpointercapture', release);
   // Back the canvas with physical pixels so vector art stays crisp on high-DPI screens.
   // Drawing code keeps using the fixed 480x680 logical coordinate system, so the backing

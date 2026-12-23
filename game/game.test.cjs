@@ -137,6 +137,8 @@ function createGame(initialSeed = 19, options = {}) {
       openZero, updateZeros, soonestZeroNow, ZERO_RADIUS, ZERO_LIFE, ZERO_PULSE, ZERO_PULSE_STACKS, ZERO_BURST_STACKS, ZERO_CAP,
       weapons, WEAPON_IDS, evolutions, EVOLUTION_IDS, upgradeData, fieldSystems, chooseWeapon, activeWeaponId, weaponRank,
       moveSpeed, leakCost, killScore, contactCost, shotCost, strikeCost,
+      startDash, DASH_SECONDS, DASH_RATE, DASH_GUARD, DASH_COOLDOWN, DASH_RING_RADIUS, PILOT_BOUNDS,
+      getPointer: () => pointer,
       fireVolley, fireRounds, radDps, radRisk, radAimTarget, radStacks, radDpsPerStack, blasterTarget, weaponTarget, arcDamage, blasterDamage, hullScale, leadPoint, haulLead, collisionLead, aimLeadPoint, interceptTime,
       weaponAims, fanPoints, dropMine, detonateMine, mineDamage, mineRadius, mineRank, mineCap, mineFuse, fuseNow, armedBlastNow, oldestChargeNow,
       mineBlastRadius, mineAt, updateMines, MINE_RANKS, MINE_ARM, MINE_CAP, MINE_CAP_MAXED, MINE_ROLL_CAP,
@@ -144,6 +146,7 @@ function createGame(initialSeed = 19, options = {}) {
       syncWeapons, pickChoices, draw, spawnType, spawnDelay, spawnOne, threatFor, motionOn, flushShards,
       medicHeal, medicCatchNow, medicHealRate, medicCanRestore, MEDIC_HEAL_RANGE, MEDIC_THREAT, MEDIC_HEAL_INTERVAL, MEDIC_WINDUP,
       HOWITZER_WINDUP, HOWITZER_THREAT, HOWITZER_SHOT_DAMAGE,
+      mortarReach, mortarLocking, comingIntegrityTarget, comingIntegrityIn, MORTAR_THREAT, MORTAR_WINDUP, MORTAR_LOCK, MORTAR_RADIUS, MORTAR_DAMAGE,
       setMotion: value => { motionOverride = value; },
       orbitRockCount, orbitRadius, orbitRockPositions, orbitDamage,
       orbitHitInterval, orbitSplashRadius, orbitSplashNow, orbitSplashDamage, orbitRockSpecs, orbitLanes,
@@ -629,7 +632,7 @@ test('3×3 fires three bursts of three parallel bullets every second', () => {
     assert.ok(Math.abs(time - expected) <= 1 / 60 + 1e-9, time + ' vs ' + expected);
   });
   assert.equal(game.element('shot-stat').textContent, '3×3');
-  assert.equal(game.element('shot-total').textContent, '9 bullets per cycle · bursts × parallel bullets · grows with threat · tracks a close siege leak, then a winding howitzer, then a restoring medic');
+  assert.equal(game.element('shot-total').textContent, '9 bullets per cycle · bursts × parallel bullets · grows with threat · tracks a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic');
   assert.equal(game.element('rate-stat').textContent, '1 Hz');
 });
 
@@ -3832,6 +3835,10 @@ test('early threats keep the original trash mix and later threats add specialist
   const guns = seen(12);
   assert.ok(guns.howitzer > 0);
   assert.ok(guns.medic > 0 && guns.splitter > 0 && guns.lancer > 0);
+  assert.equal(guns.mortar, undefined);
+  const bombs = seen(14);
+  assert.ok(bombs.mortar > 0);
+  assert.ok(bombs.howitzer > 0 && bombs.medic > 0);
 });
 
 test('spawn pacing holds the early curve and eases after the 300s checkpoint', () => {
@@ -4127,21 +4134,25 @@ test('a howitzer fires a telegraphed shot from threat 12', () => {
   assert.match(game.element('status').textContent, /A howitzer entered the lane/);
 });
 
-test('an incoming howitzer and medic mark the top chevron', () => {
+test('an incoming howitzer, medic, and mortar mark the top chevron', () => {
   const game = createGame(); game.beginRun(); const state = game.getState(); state.spawnClock = 1e9;
   state.enemies.length = 0;
   const gun = game.spawn('howitzer');
   gun.x = gun.originX = 200;
   const medic = game.spawn('medic');
   medic.x = medic.originX = 280;
+  const mortar = game.spawn('mortar');
+  mortar.x = mortar.originX = 340;
   assert.equal(game.enteringSoon(gun), true);
   assert.equal(game.enteringSoon(medic), true);
+  assert.equal(game.enteringSoon(mortar), true);
   game.draw();
   const ends = game.lineEnds();
   assert.ok(ends.some(end => Math.abs(end[0] - 197) < .01 && Math.abs(end[1] - 22) < .01), 'an incoming howitzer marks barrel ticks');
   assert.ok(ends.some(end => Math.abs(end[0] - 203) < .01 && Math.abs(end[1] - 22) < .01), 'the second barrel tick is drawn');
   assert.ok(ends.some(end => Math.abs(end[0] - 280) < .01 && Math.abs(end[1] - 22) < .01), 'an incoming medic marks a plus');
   assert.ok(ends.some(end => Math.abs(end[0] - 283) < .01 && Math.abs(end[1] - 19) < .01), 'the medic plus keeps its crossbar');
+  assert.ok(ends.some(end => Math.abs(end[0] - 340) < .01 && Math.abs(end[1] - 22) < .01), 'an incoming mortar marks a diamond');
 });
 
 test('draw renders specialist hulls, a warden strike, and hostile diamonds without throwing', () => {
@@ -4153,6 +4164,9 @@ test('draw renders specialist hulls, a warden strike, and hostile diamonds witho
   visibleEnemy(game, 'medic', 120, 220);
   const howitzer = visibleEnemy(game, 'howitzer', 360, 200);
   howitzer.telegraph = .25;
+  const mortar = visibleEnemy(game, 'mortar', 80, 190);
+  mortar.telegraph = .3;
+  mortar.blast = { x: 220, y: 500, life: .2 };
   const elite = visibleEnemy(game, 'drone', 160, 200); elite.elite = true;
   const warden = game.spawn('warden');
   warden.x = warden.originX = 240; warden.y = 150;
@@ -4455,16 +4469,16 @@ test('weapon cards show a slot number and a short blurb', () => {
   assert.equal(cards[0].children[0].textContent, '1');
   assert.equal(cards[5].children[0].textContent, '6');
   assert.match(game.element('overlay-text').textContent, /including the numpad/);
-  assert.match(game.element('overlay-text').textContent, /aimed cards name the siege, howitzer, and medic lock/);
+  assert.match(game.element('overlay-text').textContent, /aimed cards name the siege, howitzer, mortar, and medic lock/);
   assert.match(cards[0].children[4].textContent, /Arc laser/);
   assert.match(cards[0].children[4].textContent, /Pairs with Phase rounds/);
-  assert.match(cards[0].children[4].textContent, /Tracks a close siege leak, then a winding howitzer, then a restoring medic/);
+  assert.match(cards[0].children[4].textContent, /Tracks a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic/);
   assert.match(cards[1].children[4].textContent, /Pairs with Volatile rounds/);
   assert.match(cards[1].children[4].textContent, /Tracks a siege hull so a charged carrier can gather lighter hulls/);
-  assert.match(cards[2].children[4].textContent, /Tracks a close siege leak, then a winding howitzer, then a restoring medic/);
+  assert.match(cards[2].children[4].textContent, /Tracks a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic/);
   assert.match(cards[3].children[4].textContent, /covering medic/);
   assert.match(cards[3].children[4].textContent, /winding howitzer/);
-  assert.match(cards[5].children[4].textContent, /Faces the lead, tracking a close siege leak, then a winding howitzer, then a restoring medic/);
+  assert.match(cards[5].children[4].textContent, /Faces the lead, tracking a close siege leak, then a winding howitzer or a locking mortar, then a restoring medic/);
   assert.ok(cards[2].title.length > cards[2].children[4].textContent.length);
 });
 
@@ -4796,7 +4810,7 @@ test('the offline shell refreshes stylesheet edits with the game code', () => {
   const worker = fs.readFileSync(path.join(__dirname, 'sw.js'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
   assert.match(worker, /js\|css\|webmanifest/);
-  assert.match(worker, /skyhold-v187/);
+  assert.match(worker, /skyhold-v190/);
   assert.match(css, /\.run-hud\{[^}]*flex-wrap:wrap/);
 });
 
@@ -4924,6 +4938,328 @@ test('hold to fire shoots when auto-fire is off', () => {
   game.element('manual-fire').listeners.pointerup({ preventDefault() {}, pointerId: 1 });
   const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
   assert.match(css, /#manual-fire/);
+});
+
+// A quiet field: no spawns and no shots, so only the defender moves.
+function dashGame(options) {
+  const game = createGame(19, options); game.chooseWeapon('blaster');
+  game.element('auto-fire').checked = false;
+  const state = game.getState();
+  state.spawnClock = 1e9; state.pilot.x = 240; state.pilot.y = 400;
+  return { game, state, pilot: state.pilot };
+}
+const dashKey = (code, extra = {}) => ({ code, preventDefault() {}, ...extra });
+
+test('a dash covers the same distance at any frame rate and follows held keys', () => {
+  for (const [dt, ticks] of [[1 / 60, 30], [.032, 10], [.16, 1]]) {
+    const { game, state, pilot } = dashGame();
+    game.keys.add('KeyD');
+    game.onGameKeyDown(dashKey('ShiftLeft'));
+    const reach = game.moveSpeed() * game.DASH_RATE * game.DASH_SECONDS;
+    let elapsed = 0;
+    for (let tick = 0; tick < ticks; tick++) { game.update(dt); elapsed += dt; }
+    const walked = game.moveSpeed() * Math.max(0, elapsed - game.DASH_SECONDS);
+    assert.ok(Math.abs(pilot.x - Math.min(game.PILOT_BOUNDS.right, 240 + reach + walked)) < 1e-6);
+    assert.equal(pilot.y, 400);
+    assert.ok(state.dash.time < 1e-9);
+  }
+});
+
+test('a dash falls back to the last heading, and refuses before any movement', () => {
+  const { game, state, pilot } = dashGame();
+  assert.equal(game.startDash(), false);
+  assert.equal(state.dash.cooldown, 0, 'a dash with no direction keeps its charge');
+  assert.match(game.element('status').textContent, /Move first/);
+  game.keys.add('KeyW'); game.update(1 / 60); game.keys.clear();
+  const startY = pilot.y;
+  assert.equal(game.startDash(), true);
+  game.update(game.DASH_SECONDS);
+  assert.ok(pilot.y < startY - 100);
+  assert.ok(Math.abs(pilot.x - 240) < 1e-6);
+});
+
+test('a dash stays inside the lane', () => {
+  const { game, state, pilot } = dashGame();
+  const { left, right, top, bottom } = game.PILOT_BOUNDS;
+  for (const [held, x, y, endX, endY] of [
+    [['KeyD', 'KeyS'], right - 5, bottom - 5, right, bottom],
+    [['KeyA', 'KeyW'], left + 5, top + 5, left, top]
+  ]) {
+    state.dash.cooldown = 0; pilot.x = x; pilot.y = y;
+    game.keys.clear(); held.forEach(code => game.keys.add(code));
+    assert.equal(game.startDash(), true);
+    game.update(game.DASH_SECONDS);
+    assert.equal(pilot.x, endX); assert.equal(pilot.y, endY);
+  }
+});
+
+test('a dash passes through contact, shots, and strikes, then the guard ends', () => {
+  const { game, state, pilot } = dashGame();
+  const shot = () => ({ x: pilot.x, y: pilot.y, vx: 0, vy: 0, enemy: true, radius: 6, color: '#ffd36a', life: 1, damage: 4 });
+  game.keys.add('KeyD'); game.startDash(); game.keys.clear();
+  game.update(game.DASH_SECONDS);
+  visibleEnemy(game, 'drone', pilot.x, pilot.y);
+  state.bullets.push(shot());
+  const warden = game.spawn('warden');
+  warden.x = warden.originX = 240; warden.y = 150;
+  warden.strike = { x: pilot.x, y: pilot.y, life: .01 };
+  game.update(1 / 60);
+  assert.equal(state.health, 100);
+  assert.equal(warden.strike, null, 'the strike landed while the guard was up');
+  const mortar = visibleEnemy(game, 'mortar', 180, 180);
+  mortar.speed = 0; mortar.blast = { x: pilot.x, y: pilot.y, life: .01 };
+  game.update(1 / 60);
+  assert.equal(state.health, 100, 'a dash guard also ignores a mortar blast');
+  state.enemies.length = 0; state.bullets.length = 0;
+  game.update(game.DASH_GUARD);
+  assert.equal(game.guardedNow(), false);
+  state.bullets.push(shot());
+  game.update(1 / 60);
+  assert.equal(state.health, 96);
+});
+
+test('a dash never shortens the guard from a hit', () => {
+  const { game, pilot } = dashGame();
+  pilot.hitTimer = .9; pilot.hitWindow = 1;
+  game.keys.add('KeyD'); game.startDash();
+  assert.equal(pilot.hitTimer, .9); assert.equal(pilot.hitWindow, 1);
+});
+
+test('the dash recharges in combat only, and the button counts it down', () => {
+  const { game, state } = dashGame();
+  const button = game.element('dash');
+  assert.equal(button.textContent, 'Dash ready');
+  assert.equal(button.disabled, false);
+  game.keys.add('KeyA');
+  assert.equal(game.startDash(), true);
+  assert.equal(button.textContent, 'Dash · 4s');
+  assert.equal(button.attrs['aria-disabled'], 'true');
+  assert.equal(game.startDash(), false, 'no second dash while recharging');
+  game.update(.05);
+  const mid = JSON.stringify(state.dash);
+  game.togglePause(); game.update(1);
+  assert.equal(button.disabled, true);
+  assert.equal(game.startDash(), false);
+  assert.equal(JSON.stringify(state.dash), mid, 'pause freezes the burst and the recharge');
+  game.togglePause();
+  game.gainXP(18); game.requestUpgrade(); game.update(1);
+  assert.equal(game.startDash(), false);
+  assert.equal(JSON.stringify(state.dash), mid, 'a level-up freezes the burst and the recharge');
+  game.chooseUpgrade(state.choices[0]);
+  game.update(1);
+  assert.equal(button.textContent, 'Dash · 3s');
+  game.update(game.DASH_COOLDOWN);
+  assert.equal(button.textContent, 'Dash ready');
+  assert.equal(button.attrs['aria-disabled'], 'false');
+  assert.equal(game.startDash(), true);
+  game.reset();
+  assert.equal(game.getState().dash.cooldown, 0);
+  assert.equal(game.getState().dash.time, 0);
+  assert.equal(game.getState().dash.heading, null);
+  assert.equal(button.disabled, true);
+});
+
+test('Shift, E, and the footer button dash, but repeats and browser shortcuts do not', () => {
+  for (const code of ['ShiftLeft', 'ShiftRight', 'KeyE']) {
+    const { game, state } = dashGame();
+    game.keys.add('KeyD');
+    game.onGameKeyDown(dashKey(code, { repeat: true }));
+    game.onGameKeyDown(dashKey(code, { ctrlKey: true }));
+    assert.equal(state.dash.cooldown, 0);
+    game.onGameKeyDown(dashKey(code));
+    assert.equal(state.dash.cooldown, game.DASH_COOLDOWN);
+    assert.equal(game.keys.has(code), false);
+  }
+  const { game, state } = dashGame();
+  const { listeners } = game.element('dash');
+  game.keys.add('KeyD');
+  listeners.click({ detail: 1 });
+  assert.equal(state.dash.cooldown, 0, 'the click after a press does not dash again');
+  listeners.pointerdown({ preventDefault() {} });
+  assert.equal(state.dash.cooldown, game.DASH_COOLDOWN);
+  state.dash.cooldown = 0;
+  listeners.click({ detail: 0 });
+  assert.equal(state.dash.cooldown, game.DASH_COOLDOWN, 'a keyboard click dashes');
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  assert.match(html, /id="dash"/);
+  assert.match(html, /Dash with Shift, E, or the Dash button/);
+  assert.match(css, /pointer:coarse\)\{#dash\{[^}]*min-height:44px/);
+});
+
+test('a dash past the finger keeps that offset while the drag is held', () => {
+  const { game, pilot } = dashGame();
+  game.move(300, 400);
+  for (let tick = 0; tick < 30; tick++) game.update(1 / 60);
+  assert.ok(Math.abs(pilot.x - 300) < 1e-6);
+  assert.equal(game.startDash(), true);
+  for (let tick = 0; tick < 30; tick++) game.update(1 / 60);
+  const landed = Math.min(game.PILOT_BOUNDS.right, 300 + game.moveSpeed() * game.DASH_RATE * game.DASH_SECONDS);
+  assert.ok(Math.abs(pilot.x - landed) < 1e-6, 'the held finger does not pull the dash back');
+  assert.ok(game.getPointer().offset.x > 100);
+
+  const far = dashGame();
+  far.pilot.x = 60;
+  far.game.move(420, 400);
+  far.game.startDash();
+  for (let tick = 0; tick < 120; tick++) far.game.update(1 / 60);
+  assert.equal(far.game.getPointer().offset, undefined);
+  assert.ok(Math.abs(far.pilot.x - 420) < 1e-6, 'a dash short of the finger keeps walking to it');
+});
+
+test('the dash draws a recharge arc, trails only with motion on, and plays one tone', () => {
+  const { game, state, pilot } = dashGame({ audio: true });
+  const drawDash = () => {
+    const context = game.element('field').getContext(), start = context.calls.length;
+    game.draw();
+    const calls = context.calls.slice(start);
+    return {
+      arc: calls.find(call => call.key === 'arc' && call.args[2] === game.DASH_RING_RADIUS
+        && call.args[0] === pilot.x && call.args[1] === pilot.y),
+      trails: calls.filter(call => call.key === 'translate' && Math.abs(call.args[1] - pilot.y) < 1e-6
+        && [18, 36, 54].some(back => Math.abs(call.args[0] - (pilot.x - back)) < 1e-6)).length
+    };
+  };
+  assert.equal(drawDash().arc, undefined, 'a ready dash draws no recharge arc');
+  game.audioLog.length = 0;
+  game.keys.add('KeyD'); game.startDash(); game.startDash();
+  assert.equal(game.audioLog.length, 1);
+  game.setMotion(true);
+  assert.equal(drawDash().trails, 3);
+  game.setMotion(false);
+  const still = drawDash();
+  assert.equal(still.trails, 0);
+  assert.ok(still.arc, 'reduced motion keeps the recharge arc');
+  game.update(game.DASH_COOLDOWN / 2);
+  const half = drawDash().arc;
+  assert.ok(Math.abs(half.args[4] - half.args[3] - Math.PI) < 1e-6, 'half recharged is half a ring');
+  game.setSound(false); state.dash.cooldown = 0; game.audio.ctx.currentTime += 1;
+  game.startDash();
+  assert.equal(game.audioLog.length, 1, 'mute silences the dash');
+});
+
+test('Thrusters lengthen the dash, a mid-dash charge rolls with it, and the daily field keeps it', () => {
+  const { game, state, pilot } = dashGame();
+  state.build.thrusters = 1;
+  game.keys.add('KeyD'); game.startDash(); game.update(game.DASH_SECONDS);
+  const reach = 270 * 1.12 * game.DASH_RATE * game.DASH_SECONDS;
+  assert.ok(Math.abs(pilot.x - 240 - reach) < 1e-6);
+  const charge = game.mineAt(pilot, 0, 1);
+  assert.ok(Math.abs(charge.vx - game.MINE_ROLL_CAP) < 1e-6, 'the burst rolls a charge at the cap');
+  const daily = createGame();
+  daily.armDaily(); daily.chooseWeapon('blaster');
+  assert.equal(daily.getState().mode, 'daily');
+  daily.keys.add('KeyD');
+  assert.equal(daily.startDash(), true);
+});
+
+const sheetKey = (code, extra = {}) => ({ code, preventDefault() {}, target: { closest: () => null }, ...extra });
+// The element stub reports a 480x680 box at the origin, so client and lane points match.
+const touchAt = (pointerId, clientX, clientY) => ({ pointerId, pointerType: 'touch', isPrimary: pointerId === 1, clientX, clientY, preventDefault() {} });
+
+test('a held key keeps steering after a level-up, and a released one does not', () => {
+  const { game, state, pilot } = dashGame();
+  const step = game.moveSpeed() / 60;
+  const levelUp = () => { game.gainXP(game.nextLevelXP(state.level)); assert.equal(game.requestUpgrade(), true); };
+  game.onGameKeyDown(sheetKey('KeyD'));
+  levelUp(); game.update(1);
+  assert.equal(pilot.x, 240, 'the sheet still freezes the defender');
+  game.onGameKeyDown(sheetKey('Digit1'));
+  assert.equal(state.phase, 'combat');
+  game.update(1 / 60);
+  assert.ok(Math.abs(pilot.x - 240 - step) < 1e-6, 'the held key steers without a new press');
+
+  levelUp();
+  game.keys.delete('KeyD');
+  game.onGameKeyDown(sheetKey('KeyA'));
+  game.chooseUpgrade(state.choices[0]); game.update(1 / 60);
+  assert.ok(Math.abs(pilot.x - 240) < 1e-6, 'a direction pressed on the sheet steers on resume');
+
+  levelUp();
+  game.releaseInputs();
+  game.chooseUpgrade(state.choices[0]); game.update(1 / 60);
+  assert.ok(Math.abs(pilot.x - 240) < 1e-6, 'losing focus on the sheet releases the key');
+});
+
+test('a held Space never takes a level-up card, and a fresh Space still can', () => {
+  const { game, state } = dashGame();
+  game.gainXP(18); game.requestUpgrade();
+  let prevented = 0;
+  const onCard = { preventDefault() { prevented++; }, target: { closest: () => ({}) } };
+  game.onGameKeyDown(sheetKey('Space', { ...onCard, repeat: true }));
+  assert.equal(prevented, 1, 'the fire hold from combat does not press the focused card');
+  game.onGameKeyDown(sheetKey('Space', onCard));
+  assert.equal(prevented, 1, 'a fresh press reaches the card');
+  assert.equal(game.keys.has('Space'), false);
+  assert.equal(state.phase, 'upgrade');
+});
+
+test('a held drag survives a level-up, and a second finger takes the card', () => {
+  const { game, state, pilot } = dashGame();
+  const field = game.element('field'), hint = game.element('upgrade-hint');
+  field.setPointerCapture = () => {};
+  field.listeners.pointerdown(touchAt(1, 300, 400));
+  for (let tick = 0; tick < 30; tick++) game.update(1 / 60);
+  game.startDash();
+  for (let tick = 0; tick < 30; tick++) game.update(1 / 60);
+  const landed = pilot.x;
+  assert.ok(landed > 400);
+  game.gainXP(18); game.requestUpgrade();
+  assert.match(hint.textContent, /ANOTHER FINGER/);
+  const card = game.element('upgrade-choices').children[0];
+  card.listeners.pointerup(touchAt(1, 100, 100));
+  assert.equal(state.phase, 'upgrade', 'a lone finger still waits for its click');
+  card.listeners.pointerup(touchAt(2, 900, 100));
+  assert.equal(state.phase, 'upgrade', 'sliding off the card cancels the pick');
+  card.listeners.pointerup(touchAt(2, 100, 100));
+  assert.equal(state.phase, 'combat');
+  game.update(1 / 60);
+  assert.ok(Math.abs(pilot.x - landed) < 1e-6, 'the drag keeps its dash offset');
+  field.listeners.pointermove(touchAt(1, 200, 400));
+  game.update(1 / 60);
+  assert.ok(pilot.x < landed, 'the same finger still steers');
+
+  game.gainXP(game.nextLevelXP(state.level)); game.requestUpgrade();
+  field.listeners.pointerup(touchAt(1, 200, 400));
+  assert.equal(game.getPointer(), null, 'lifting on the sheet ends the drag');
+  assert.match(hint.textContent, /^CHOOSE WITH/);
+  const stopped = pilot.x;
+  game.chooseUpgrade(state.choices[0]); game.update(1 / 60);
+  assert.equal(pilot.x, stopped);
+});
+
+test('Hold to fire survives a level-up and still ends on release', () => {
+  const { game, state } = dashGame();
+  const fire = game.element('manual-fire');
+  const tank = visibleEnemy(game, 'tank', 300, 200);
+  tank.speed = 0; tank.hp = tank.maxHp = 100000;
+  fire.listeners.pointerdown({ preventDefault() {}, pointerId: 1 });
+  game.gainXP(18); game.requestUpgrade();
+  assert.equal(fire.disabled, false, 'the button can still report its release');
+  game.chooseUpgrade(state.choices[0]); game.update(1 / 60);
+  assert.ok(state.bullets.length > 0, 'the hold keeps firing');
+  game.gainXP(game.nextLevelXP(state.level)); game.requestUpgrade();
+  fire.listeners.pointerdown({ preventDefault() {}, pointerId: 2 });
+  assert.equal(fire.attrs['aria-pressed'], 'true', 'a press on the sheet does not drop the hold');
+  fire.listeners.pointerup({ preventDefault() {}, pointerId: 1 });
+  game.chooseUpgrade(state.choices[0]);
+  state.bullets.length = 0; state.weapons[0].cooldown = 0;
+  game.update(1 / 60);
+  assert.equal(state.bullets.length, 0, 'a release on the sheet stops the fire');
+});
+
+test('a pause keeps a held key but lets go of a drag and Hold to fire', () => {
+  const { game, pilot } = dashGame();
+  const fire = game.element('manual-fire');
+  fire.listeners.pointerdown({ preventDefault() {}, pointerId: 2 });
+  assert.equal(fire.attrs['aria-pressed'], 'true');
+  game.onGameKeyDown(sheetKey('KeyD')); game.move(60, 400);
+  game.togglePause(); game.update(1);
+  assert.equal(pilot.x, 240);
+  assert.equal(game.getPointer(), null);
+  assert.equal(fire.attrs['aria-pressed'], 'false');
+  game.togglePause(); game.update(1 / 60);
+  assert.ok(Math.abs(pilot.x - 240 - game.moveSpeed() / 60) < 1e-6);
 });
 
 test('hangar changes during a live sortie apply on the next run', () => {
@@ -5376,22 +5712,24 @@ test('the field manual groups play notes into scannable sections', () => {
   assert.match(html, /<h3>Tells<\/h3>/);
   assert.match(html, /<h3>Feed<\/h3>/);
   assert.match(html, /marks OVER/);
-  assert.match(html, /medics restore nearby wounded hulls from threat 9, except a carrier, warden, or howitzer/);
+  assert.match(html, /medics restore nearby wounded hulls from threat 9, except a carrier, warden, howitzer, or mortar/);
   assert.match(html, /Howitzers join from threat 12, mark the coming shot from the muzzle, and fire after that wind-up/);
-  assert.match(html, /While that hull is still farther away, a closer winding howitzer comes first, then a closer restoring medic/);
+  assert.match(html, /Mortars join from threat 14/);
+  assert.match(html, /While that hull is still farther away, a closer winding howitzer or locking mortar comes first, then a closer restoring medic/);
   assert.match(html, /If that restore covers the current burn, Rad hunts the medic/);
-  assert.match(html, /If a winding howitzer shot lands before that leak, Rad hunts the howitzer/);
-  assert.match(html, /A winding howitzer marks the strip while no siege hull is on the field, while a farther siege hull shares the field with that howitzer, and while Rad is hunting that howitzer/);
-  assert.match(html, /A live medic marks the strip while no siege hull or winding howitzer is on the field, while a farther siege hull shares the field with a restoring medic, and while Rad is hunting that medic/);
+  assert.match(html, /If a winding howitzer shot or a locking mortar blast lands before that leak, Rad hunts that gun/);
+  assert.match(html, /A winding howitzer or locking mortar marks the strip while no siege hull is on the field, while a farther siege hull shares the field with that gun, and while Rad is hunting that gun/);
+  assert.match(html, /A live medic marks the strip while no siege hull, winding howitzer, or locking mortar is on the field, while a farther siege hull shares the field with a restoring medic, and while Rad is hunting that medic/);
   assert.match(html, /A howitzer wind-up marks the time left before the shot/);
-  assert.match(html, /Incoming howitzers add barrel ticks; incoming medics add a plus/);
+  assert.match(html, /A mortar wind-up tracks the defender, then the blast locks/);
+  assert.match(html, /Incoming howitzers add barrel ticks; incoming medics add a plus; incoming mortars add a diamond/);
   assert.match(html, /Dampers cut contact hits/);
   assert.match(html, /Screens cut hostile shots/);
   assert.match(html, /Braces cut warden strikes/);
   assert.match(html, /A medic wind-up marks the time left before the restore/);
   assert.match(html, /A restore plays a short tone/);
   assert.match(html, /A local file copies the seed alone/);
-  assert.match(html, /Aimed cards name the siege, howitzer, and medic lock/);
+  assert.match(html, /Aimed cards name the siege, howitzer, mortar, and medic lock/);
   assert.match(html, /Scavenger grants extra XP/);
   assert.match(html, /Second wind holds a lethal hit at 10 integrity/);
   assert.match(css, /\.controls \.manual h3/);
@@ -5958,7 +6296,7 @@ test('a medic restore keeps a radiation finish mark off while the heal covers it
   assert.equal(finish, undefined, 'a medic restore keeps the radiation finish ring off');
 });
 
-test('a medic leaves a wounded carrier, warden, and howitzer unrestored', () => {
+test('a medic leaves a wounded carrier, warden, howitzer, and mortar unrestored', () => {
   const game = createGame();
   game.chooseWeapon('blaster');
   game.element('auto-fire').checked = false;
@@ -5968,20 +6306,113 @@ test('a medic leaves a wounded carrier, warden, and howitzer unrestored', () => 
   const carrier = visibleEnemy(game, 'boss', 250, 230);
   const warden = visibleEnemy(game, 'warden', 230, 230);
   const howitzer = visibleEnemy(game, 'howitzer', 245, 225);
+  const mortar = visibleEnemy(game, 'mortar', 235, 228);
   carrier.hp = carrier.maxHp - 40;
   warden.hp = warden.maxHp - 40;
   howitzer.hp = howitzer.maxHp - 18;
-  medic.speed = 0; carrier.speed = 0; warden.speed = 0; howitzer.speed = 0;
+  mortar.hp = mortar.maxHp - 18;
+  medic.speed = 0; carrier.speed = 0; warden.speed = 0; howitzer.speed = 0; mortar.speed = 0;
   medic.attackClock = .01;
   assert.equal(game.medicCatchNow(carrier), false);
   assert.equal(game.medicCatchNow(warden), false);
   assert.equal(game.medicCatchNow(howitzer), false);
+  assert.equal(game.medicCatchNow(mortar), false);
   assert.equal(game.medicCanRestore(medic), false);
   game.update(.02);
   assert.equal(carrier.hp, carrier.maxHp - 40);
   assert.equal(warden.hp, warden.maxHp - 40);
   assert.equal(howitzer.hp, howitzer.maxHp - 18);
+  assert.equal(mortar.hp, mortar.maxHp - 18);
   assert.equal(medic.telegraph, 0);
+});
+
+test('a mortar locks a telegraphed blast from threat 14', () => {
+  const game = createGame(); game.chooseWeapon('blaster'); const state = game.getState(); state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  const mortar = visibleEnemy(game, 'mortar', 240, 180);
+  mortar.speed = 0;
+  mortar.attackClock = .25;
+  game.update(1 / 60);
+  assert.ok(mortar.telegraph > 0, 'the mortar marks the blast wind-up');
+  const left = Math.max(0, Math.min(1, mortar.telegraph / game.MORTAR_WINDUP));
+  const drawn = game.arcs().length;
+  game.draw();
+  const rings = game.arcs().slice(drawn);
+  assert.ok(rings.some(arc => Math.hypot(arc[0], arc[1]) < 1 && Math.abs(arc[2] - (mortar.radius + 10 + 14 * left)) < .01), 'the mortar wind-up marks the time left before the lock');
+  assert.ok(rings.some(arc => Math.hypot(arc[0] - state.pilot.x, arc[1] - state.pilot.y) < 1 && Math.abs(arc[2] - game.mortarReach()) < .01), 'the wind-up tracks the defender');
+  state.pilot.x = 180; state.pilot.y = 500;
+  game.draw();
+  const followed = game.arcs().slice(drawn).some(arc => Math.hypot(arc[0] - 180, arc[1] - 500) < 1 && Math.abs(arc[2] - game.mortarReach()) < .01);
+  assert.ok(followed, 'the wind-up still follows the defender');
+  mortar.attackClock = .01;
+  game.update(.02);
+  assert.ok(mortar.blast, 'the blast locks');
+  assert.equal(mortar.blast.x, 180);
+  assert.equal(mortar.blast.y, 500);
+  const locked = game.arcs().length;
+  game.draw();
+  assert.ok(game.arcs().slice(locked).some(arc => Math.hypot(arc[0] - 180, arc[1] - 500) < 1 && Math.abs(arc[2] - game.mortarReach()) < .01), 'the locked blast stays where it landed');
+  state.pilot.x = 300; state.pilot.y = 500;
+  const health = state.health;
+  mortar.blast.life = .01;
+  game.update(.02);
+  assert.equal(state.health, health, 'leaving the locked ring dodges the blast');
+  assert.equal(mortar.blast, null);
+  mortar.blast = { x: state.pilot.x, y: state.pilot.y, life: .01 };
+  game.update(.02);
+  assert.equal(state.health, health - game.shotCost(game.MORTAR_DAMAGE));
+  assert.match(game.element('status').textContent, /mortar blast cost/);
+  assert.ok(state.feed.some(note => /A mortar entered the lane/.test(note)));
+});
+
+test('aimed weapons hunt a locking mortar until the siege hull is close to leaking', () => {
+  const game = createGame(); game.chooseWeapon('blaster'); const state = game.getState(); state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  const nearer = visibleEnemy(game, 'drone', 240, 400);
+  const mortar = visibleEnemy(game, 'mortar', 240, 160);
+  nearer.speed = 0; mortar.speed = 0;
+  mortar.attackClock = 2;
+  assert.equal(game.weaponTarget(), mortar, 'an idle mortar outranks nearer trash');
+  const howitzer = visibleEnemy(game, 'howitzer', 220, 180);
+  howitzer.speed = 0; howitzer.attackClock = 2;
+  assert.equal(game.weaponTarget(), howitzer, 'an idle howitzer still outranks an idle mortar');
+  mortar.telegraph = .2; mortar.attackClock = .2;
+  assert.equal(game.weaponTarget(), mortar, 'a locking mortar outranks an idle howitzer');
+  howitzer.telegraph = .2; howitzer.attackClock = .2;
+  howitzer.y = 200; mortar.y = 160;
+  assert.equal(game.weaponTarget(), howitzer, 'the closer coming gun takes the lock');
+  const carrier = visibleEnemy(game, 'boss', 240, 80);
+  carrier.speed = 16;
+  assert.equal(game.leakingSoon(carrier), false);
+  assert.equal(game.weaponTarget(), howitzer, 'a far carrier yields aim to the coming gun');
+  game.updateUI();
+  assert.match(game.siegeHint(), /^CARRIER P1 · \d+s · HOWITZER$/);
+  carrier.y = 600;
+  assert.equal(game.leakingSoon(carrier), true);
+  assert.equal(game.weaponTarget(), carrier, 'a close siege leak takes the lock back from the mortar');
+  game.hit(carrier, carrier.hp); game.hit(howitzer, howitzer.hp);
+  mortar.y = 160;
+  game.updateUI();
+  assert.match(game.siegeHint(), /^MORTAR/);
+});
+
+test('rad hunts a locking mortar when that blast lands before the leak', () => {
+  const game = createGame(); game.chooseWeapon('rad'); const state = game.getState(); state.spawnClock = 1e9;
+  game.element('auto-fire').checked = false;
+  state.enemies.length = 0;
+  const mortar = visibleEnemy(game, 'mortar', 240, 180);
+  const drone = visibleEnemy(game, 'drone', 200, 220);
+  mortar.speed = 0; drone.speed = 28;
+  mortar.hp = mortar.maxHp = 1000; drone.hp = drone.maxHp = 1000;
+  mortar.telegraph = .3; mortar.attackClock = .3;
+  assert.equal(game.radAimTarget(), mortar, 'rad hunts the mortar while the blast lands before the leak');
+  drone.y = 618;
+  assert.equal(game.radAimTarget(), drone, 'rad returns to the leak risk once that leak lands first');
+  mortar.telegraph = 0; mortar.attackClock = 2;
+  drone.y = 220;
+  assert.equal(game.radAimTarget(), drone, 'an idle mortar leaves rad on the leak risk');
 });
 
 test('a local file copies the seed alone', async () => {

@@ -35,6 +35,11 @@
   .overlay.lost-field .overlay-card{padding:12px}
   .lost-field .overlay-note{margin-top:10px}
 }
+.battle-actions{flex-wrap:wrap}
+#dash{min-width:62px;color:var(--cyan);font-variant-numeric:tabular-nums;white-space:nowrap;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+#dash[aria-disabled="true"]{color:var(--muted)}
+@media(pointer:coarse){#dash{min-width:104px;min-height:44px;padding:0 14px;border:1px solid #325660;border-radius:6px}}
+.upgrade-card,#upgrade-reroll{touch-action:manipulation}
 .upgrade-modal{align-items:safe center}
 .upgrade-card[data-upgrade="refit"] .upgrade-icon,.upgrade-card[data-upgrade="overdrive"] .upgrade-icon{color:var(--cyan)}
 @media(min-width:761px){
