@@ -2,16 +2,16 @@ function hexToText(input) {
   const trimmed = String(input).trim()
   if (trimmed === '') return ''
 
+  const withoutPrefixes = trimmed.replace(/(?:0x|\\x)/gi, '')
+  const hex = withoutPrefixes.replace(/[\s,;:&-]+/g, '')
+  const isEvenHex = hex.length > 0 && hex.length % 2 === 0 && /^[0-9a-f]+$/i.test(hex)
+  if (!isEvenHex) {
+    throw new Error('Invalid hex. Use even-length digit groups, with an optional 0x or \\x prefix.')
+  }
+
   const bytes = []
-  for (const group of trimmed.split(/\s+/)) {
-    const hex = group.replace(/^(?:0x|\\x)/i, '')
-    const isEvenHex = hex.length > 0 && hex.length % 2 === 0 && /^[0-9a-f]+$/i.test(hex)
-    if (!isEvenHex) {
-      throw new Error('Invalid hex. Use even-length digit groups, with an optional 0x or \\x prefix.')
-    }
-    for (let i = 0; i < hex.length; i += 2) {
-      bytes.push(parseInt(hex.slice(i, i + 2), 16))
-    }
+  for (let i = 0; i < hex.length; i += 2) {
+    bytes.push(parseInt(hex.slice(i, i + 2), 16))
   }
 
   return new TextDecoder().decode(new Uint8Array(bytes))
